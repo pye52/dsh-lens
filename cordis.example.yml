@@ -1,0 +1,13 @@
+# 在插件项目目录构建后，用已安装的宿主启动调试
+# dsh web --patch "$PWD/cordis.example.yml"
+- insert:
+    - id: dsh-lens
+      name: "./dist/runtime/index.js"
+      config:
+        enabled: true
+        renderer: official-shadow
+        fallbackTimeoutMs: 120000
+        probeMaxChars: 24
+        passthroughMaxChars: 120
+        # sidecarProvider: "deepseek"
+        # sidecarModel: "deepseek-chat"

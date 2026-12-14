@@ -1,0 +1,9 @@
+- insert:
+    - id: dsh-lens
+      name: dsh-lens
+      config:
+        enabled: true
+        renderer: official-shadow
+        fallbackTimeoutMs: 120000
+        probeMaxChars: 24
+        passthroughMaxChars: 120

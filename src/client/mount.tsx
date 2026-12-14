@@ -1,0 +1,357 @@
+import React, { memo, useMemo, useState, useSyncExternalStore } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {
+  AssistantBlock,
+  ConversationLocation,
+  ConversationNodeDefinition,
+  MessageImagesOwnerProps,
+} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ChatNodeViewProps, ReasoningBodyOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { SurfaceStore, type SurfaceState } from '../shared/reducer.js'
+import { isPotentialUiHintPrefix, stripUiHintPrefix } from '../shared/schema.js'
+import { LENS_EVENT_TYPES } from '../shared/types.js'
+import { lensSurfaceDefinition, lensTurnDefinition, type LensNodeData } from './records.js'
+import {
+  createLensLocaleBridge,
+  LENS_DICTIONARIES,
+  LENS_LOCALE_NS,
+  LensLocaleProvider,
+  useLensT,
+  type HostLocaleService,
+  type LensLocaleBridge,
+} from './locale.js'
+import { formatActionUserMessage, LensActionCapsule, LensErrorBoundary, LensSurface } from './surface.js'
+
+export type { LensNodeData, LensTurnData } from './records.js'
+
+export interface LensActionChatData {
+  readonly rawText: string
+  readonly seq: number
+  readonly time: number
+}
+
+declare module '@deepseek-ai/dsh-client-ui-chat/client' {
+  interface ChatNodeDataMap {
+    /** Compact capsule for [A2UI Action] user messages. */
+    'lens-action': LensActionChatData
+    'lens-turn': LensNodeData
+  }
+}
+
+const ACTION_PREFIX = '[A2UI Action]'
+
+function extractUserText(content: readonly unknown[]): string {
+  const parts: string[] = []
+  for (const block of content) {
+    const b = block as { type?: string; text?: string }
+    if (b.type === 'text' && typeof b.text === 'string') {
+      parts.push(b.text)
+    }
+  }
+  return parts.join('')
+}
+
+const lensActionDefinition: ConversationNodeDefinition<LensActionChatData> = {
+  kind: 'lens-action',
+  target: 'chat',
+  match(event) {
+    if (event.type !== 'user/message' || event.surfaceOp !== 'append') return null
+    if (event.data.source.kind !== 'user') return null
+    const rawText = extractUserText(event.data.content)
+    if (!rawText.startsWith(ACTION_PREFIX)) return null
+    return { id: String(event.data.id), role: 'start', exclusive: true }
+  },
+  start(_context, match) {
+    if (match.event.type !== 'user/message') {
+      throw new Error('dsh-lens: lens-action start requires user/message')
+    }
+    return {
+      rawText: extractUserText(match.event.data.content),
+      seq: match.event.seq,
+      time: match.event.time,
+    }
+  },
+  update(context) {
+    return context.state
+  },
+  buildViewNode(context) {
+    if (!context.state) return null
+    const location: ConversationLocation =
+      context.start?.location ?? context.matches[0]?.location ?? { kind: 'unresolved' }
+    const opensExchange = location.kind === 'step' && location.step.step === 1
+    return {
+      key: context.key,
+      kind: 'lens-action',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: context.state.seq,
+      location,
+      visibility: 'visible',
+      groupTree: opensExchange ? 'exchange' : 'input',
+      data: context.state,
+    }
+  },
+}
+
+const LensActionNodeView = memo(function LensActionNodeView({
+  node,
+}: Pick<ChatNodeViewProps<'lens-action'>, 'node'>) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 0' }}>
+      <LensActionCapsule rawText={node.data.rawText} />
+    </div>
+  )
+})
+
+function LensNoticeView({
+  node, localeBridge,
+}: Pick<ChatNodeViewProps<'lens-turn'>, 'node'> & InjectFace<{ localeBridge: LensLocaleBridge }>) {
+  const { t } = useSyncExternalStore(localeBridge.subscribe, localeBridge.getSnapshot, localeBridge.getSnapshot)
+  const { reason } = node.data
+  if (reason === 'invalid_instructions') return <div role="alert">{t('instructions.invalid')}</div>
+  if (reason === 'no_surface') return <div role="alert">{t('instructions.missing')}</div>
+  return <div role="alert">{t('instructions.failed')}</div>
+}
+
+type AssistantProps = ChatNodeViewProps<'assistant-step'>
+
+interface NativeProps extends AssistantProps {
+  renderSlot: {
+    (key: 'conversation.chat.message.images', props: MessageImagesOwnerProps): React.ReactNode
+    (key: 'conversation.chat.reasoning.body', props: ReasoningBodyOwnerProps): React.ReactNode
+  }
+}
+
+interface LensAssistantInjected {
+  Native: React.ComponentType<NativeProps>
+  nativeProps: Record<string, unknown>
+  onFollowup: (text: string) => Promise<boolean>
+  localeBridge: LensLocaleBridge
+}
+
+type LensAssistantNodeProps = AssistantProps & InjectFace<LensAssistantInjected>
+
+const emptySource = {
+  subscribe: () => () => {},
+  getSnapshot: () => undefined,
+}
+
+export function displayBlocks(blocks: readonly AssistantBlock[], hideText: boolean): readonly AssistantBlock[] {
+  if (hideText) return blocks.filter(block => block.kind !== 'text')
+  const raw = blocks.filter(block => block.kind === 'text').map(block => block.text).join('')
+  let skip = raw.length - stripUiHintPrefix(raw).length
+  if (!skip) return blocks
+  return blocks.flatMap((block): AssistantBlock[] => {
+    if (!skip || block.kind !== 'text') return [block]
+    const text = block.text.slice(skip)
+    skip -= block.text.length - text.length
+    return text ? [{ ...block, text }] : []
+  })
+}
+
+export interface LensCardSectionProps {
+  lens: LensNodeData
+  surface?: Readonly<SurfaceState>
+  originalText: string
+  onFollowup: LensAssistantInjected['onFollowup']
+  renderOriginal: (hideText: boolean) => React.ReactNode
+}
+
+export function LensCardSection({
+  lens, surface, originalText, onFollowup, renderOriginal,
+}: LensCardSectionProps) {
+  const t = useLensT()
+  const [showOriginal, setShowOriginal] = useState(false)
+  const store = useMemo(() => new SurfaceStore(surface), [surface])
+  const waiting = lens.phase === 'streaming'
+  const collapsed = waiting || lens.override?.mode === 'collapse'
+  const count = lens.override?.originalCharCount ?? originalText.length
+  const hideText = collapsed && !showOriginal
+  return (
+    <LensErrorBoundary fallback={renderOriginal(false)}>
+      {renderOriginal(hideText)}
+      <div className="dsh-lens-node" style={{ display: 'grid', gap: 8, margin: '6px 0' }}>
+        {(lens.override || (waiting && originalText)) && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              fontSize: 13.5,
+              lineHeight: 1.5,
+              color: 'var(--dsw-alias-label-primary, #111827)',
+            }}
+          >
+            <span>{lens.override?.leadText}</span>
+            {collapsed && originalText && (
+              <button
+                type="button"
+                onClick={() => setShowOriginal(value => !value)}
+                style={{
+                  border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+                  borderRadius: 999,
+                  padding: '3px 10px',
+                  background: 'var(--dsw-alias-card-fill, #f6f7f9)',
+                  whiteSpace: 'nowrap',
+                  fontSize: 12.5,
+                  lineHeight: 1.4,
+                  color: 'var(--dsw-alias-label-secondary, #6b7280)',
+                  cursor: 'pointer',
+                }}
+              >
+                {showOriginal ? t('card.hideOriginal') : t('card.showOriginal', { count })}
+              </button>
+            )}
+          </div>
+        )}
+        <LensSurface
+          store={store}
+          renderer={lens.renderer}
+          onAction={payload => onFollowup(formatActionUserMessage(payload))}
+        />
+      </div>
+    </LensErrorBoundary>
+  )
+}
+
+const LensAssistantNodeView = memo(function LensAssistantNodeView({
+  Native, nativeProps, onFollowup, localeBridge, ...props
+}: LensAssistantNodeProps) {
+  const { node, groupPart, useTurnData, renderFactorySlot } = props
+  const { data, location } = node
+  const lens = useTurnData('lens-turn')?.[data.step]
+  const source = location.kind === 'step' ? location.step.data.source('lens-surface') : emptySource
+  const surface = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+  const localeSnap = useSyncExternalStore(localeBridge.subscribe, localeBridge.getSnapshot, localeBridge.getSnapshot)
+
+  // The original message owns the slots. Use the host content factories for images and reasoning.
+  const renderSlot: NativeProps['renderSlot'] = (_, input) =>
+    'images' in input
+      ? renderFactorySlot('conversation.images.content', input)
+      : renderFactorySlot('conversation.chat.reasoning.content', input)
+
+  const renderOriginal = (hideText: boolean) => {
+    const blocks = displayBlocks(data.blocks, hideText)
+    const original = blocks === data.blocks ? node : { ...node, data: { ...data, blocks } }
+    return <Native {...props} {...nativeProps} node={original} renderSlot={renderSlot} />
+  }
+
+  if (groupPart === 'reasoning') return renderOriginal(false)
+  const raw = data.blocks.filter(block => block.kind === 'text').map(block => block.text).join('')
+  if (!lens) {
+    const probing = data.status === 'running' && raw.length > 0 && isPotentialUiHintPrefix(raw)
+    return renderOriginal(probing)
+  }
+  if (data.status === 'interrupted') return renderOriginal(false)
+  if (lens.targetMessageSeq !== undefined && lens.targetMessageSeq !== data.finalNode?.seq) {
+    return renderOriginal(false)
+  }
+  if (lens.phase === 'fallback') {
+    if (lens.targetMessageSeq === undefined) return renderOriginal(false)
+    if (lens.reason === 'sidecar_declined_render' || lens.reason === 'superseded') return renderOriginal(false)
+    const timeout = lens.reason?.startsWith('sidecar_timeout_')
+    return (
+      <>
+        {renderOriginal(false)}
+        <div role="status" style={{ fontSize: 13, color: 'var(--dsw-alias-label-secondary, #6b7280)' }}>
+          {localeSnap.t(timeout ? 'surface.timeout' : 'surface.failed')}
+        </div>
+      </>
+    )
+  }
+  // A patch updates the original card. Keep this reply visible without duplicating the card.
+  if (lens.phase === 'settled' && !surface?.final) return renderOriginal(false)
+
+  return (
+    <LensLocaleProvider t={localeSnap.t}>
+      <LensCardSection
+        lens={lens}
+        surface={surface}
+        originalText={data.status === 'running' ? '' : stripUiHintPrefix(raw)}
+        renderOriginal={renderOriginal}
+        onFollowup={onFollowup}
+      />
+    </LensLocaleProvider>
+  )
+})
+
+export const inject = ['uiConversation', 'slots', 'sessions'] as const
+
+export function apply(ctx: Context): void {
+  const localeBridge = createLensLocaleBridge()
+  ;(ctx as Context & {
+    inject: (deps: string[], cb: (scope: Context & { locale?: HostLocaleService }) => void) => void
+  }).inject(['locale'], (scope) => {
+    const hostLocale = scope.locale
+    if (!hostLocale) return
+    scope.effect(() => {
+      const disposeDict = hostLocale.register(LENS_LOCALE_NS, LENS_DICTIONARIES)
+      const bound = hostLocale.bind(LENS_LOCALE_NS)
+      const sync = () => localeBridge.setTranslator((key, params) => bound(key, params))
+      sync()
+      const disposeSub = hostLocale.subscribe(sync)
+      return () => {
+        disposeSub()
+        disposeDict()
+        localeBridge.resetToFallback()
+      }
+    }, 'dsh-lens: dictionaries')
+  })
+
+  ctx.uiConversation.events.register({
+    ...lensTurnDefinition,
+    match: {
+      [LENS_EVENT_TYPES.status]: lensTurnDefinition.match,
+      [LENS_EVENT_TYPES.displayOverride]: lensTurnDefinition.match,
+    },
+  })
+  ctx.uiConversation.events.register({
+    ...lensSurfaceDefinition,
+    match: { [LENS_EVENT_TYPES.surface]: lensSurfaceDefinition.match },
+  })
+  ctx.uiConversation.events.register({
+    ...lensActionDefinition,
+    match: { 'user/message': lensActionDefinition.match },
+  })
+
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
+    { name: 'conversation.chat.node', key: 'lens-action' },
+    LensActionNodeView,
+  ))
+
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
+    { name: 'conversation.chat.node', key: 'lens-turn', inject: () => ({ localeBridge }) },
+    LensNoticeView,
+  ))
+
+  // Follow the assistant slot lifecycle so the native renderer is available when the slot mounts.
+  ctx.slots.inject('conversation.chat.message.images', () => {
+    const native = ctx.slots.entries('conversation.chat.node').find(entry =>
+      entry.options.key === 'assistant-step' && entry.children?.['conversation.chat.message.images'],
+    )
+    if (!native) return () => {}
+    const injectNative = native.inject as ((id: string) => Record<string, unknown>) | undefined
+    return ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: 'assistant-step',
+      priority: -10,
+      locale: 'chat',
+      inject: (sessionId: string): LensAssistantInjected => ({
+        Native: native.component as React.ComponentType<NativeProps>,
+        nativeProps: injectNative?.(sessionId) ?? {},
+        async onFollowup(text) {
+          const binding = ctx.sessions.binding(sessionId as SessionId)
+          if (!binding) return false
+          const result = await binding.session.prompt([{ type: 'text', text }], 'queue')
+          return result.ok
+        },
+        localeBridge,
+      }),
+    }, LensAssistantNodeView)
+  })
+}
