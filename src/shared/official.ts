@@ -1,7 +1,7 @@
 /** Compile the Lens component tree into A2UI 1.0 for both Web and Flutter. */
 import { BASIC_CATALOG_ID, DATA_CATALOG_ID } from './types.js'
 import type { SurfaceState } from './reducer.js'
-import { getByJsonPointer, isBinding, setByJsonPointer } from './schema.js'
+import { fileReferences, getByJsonPointer, isBinding, setByJsonPointer } from './schema.js'
 
 interface TreeAnalysis {
   nestedCards: Set<string>
@@ -64,6 +64,15 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
     const { id, component, props = {}, children = [] } = node
     const checks = node['@checks'] ? { '@checks': node['@checks'] } : {}
     switch (component) {
+      case 'ImageGallery':
+      case 'File': {
+        // Keep shared snapshots readable on clients without the Web attachment renderer.
+        const text = fileReferences(node).map(item =>
+          [item.title, item.path, item.description].filter(Boolean).join(' · '),
+        ).join('\n')
+        addText(id, text)
+        break
+      }
       case 'Table':
       case 'Stat':
       case 'Chart':

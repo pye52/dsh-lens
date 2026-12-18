@@ -1,9 +1,47 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { LensTabs, LensText } from '../src/client/catalog.js'
 import { describe, expect, it } from 'vitest'
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { displayBlocks } from '../src/client/mount.js'
+import { displayBlocks } from '../src/client/blocks.js'
 import { buildOfficialMessage, mountSurface } from '../src/client/official-adapter.js'
-import { applyA2UIMessage, createEmptySurfaceState } from '../src/shared/reducer.js'
+import { applyA2UIMessage, createEmptySurfaceState, SurfaceStore } from '../src/shared/reducer.js'
 import { BASIC_CATALOG_ID, DATA_CATALOG_ID } from '../src/shared/types.js'
+
+it('正文保留列表换行和空行，允许长文件名折行', () => {
+  const text = '1. 天气预报\n2. 降雨概率\n\n完整报告'
+  const html = renderToStaticMarkup(createElement(LensText, {
+    node: { id: 'report', component: 'Text', props: { text } },
+    store: new SurfaceStore(),
+    interactionLocked: false,
+    renderChild: () => null,
+    onTriggerAction() {},
+  }))
+  expect(html).toContain(text)
+  expect(html).toContain('font-family:inherit')
+  expect(html).toContain('font-size:13.5px')
+  expect(html).toContain('font-weight:400')
+  expect(html).toContain('line-height:1.55')
+  expect(html).toContain('white-space:pre-wrap')
+  expect(html).toContain('overflow-wrap:anywhere')
+})
+
+it('标签继承宿主字体，选中时只加粗不改变字号', () => {
+  const html = renderToStaticMarkup(createElement(LensTabs, {
+    node: {
+      id: 'tabs', component: 'Tabs', children: ['travel', 'clothes'],
+      props: { labels: ['出行', '穿衣'] },
+    },
+    store: new SurfaceStore(),
+    interactionLocked: false,
+    renderChild: () => null,
+    onTriggerAction() {},
+  }))
+  expect(html.match(/font-family:inherit/g)).toHaveLength(2)
+  expect(html.match(/font-size:13px/g)).toHaveLength(2)
+  expect(html).toMatch(/font-weight:600[^>]*>出行/)
+  expect(html).toMatch(/font-weight:500[^>]*>穿衣/)
+})
 
 it('折叠和展开只调整文字，保留宿主原始图片、文件块与推理内容', () => {
   const attachment = {

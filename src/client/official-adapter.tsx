@@ -12,8 +12,9 @@ import { Catalog, MessageProcessor, type DataModel } from '@a2ui/web_core'
 import { basicCatalog, injectBasicCatalogStyles } from '@a2ui/web_core/catalogs/basic/v1'
 import { z } from 'zod'
 import { DATA_CATALOG_ID, type A2UIComponentNode } from '../shared/types.js'
+import { typography } from './typography.js'
 import { getByJsonPointer, isBinding, setByJsonPointer } from '../shared/schema.js'
-import type { FormSource } from './catalog.js'
+import { plainTextStyle, type FormSource } from './catalog.js'
 import { buildOfficialMessage } from '../shared/official.js'
 export { buildOfficialMessage } from '../shared/official.js'
 import type { SurfaceState } from '../shared/reducer.js'
@@ -29,6 +30,10 @@ export interface OfficialProps {
 const theme = `
   .lens {
     color-scheme: inherit;
+    font-family: inherit;
+    font-size: ${typography.body.fontSize}px;
+    font-weight: ${typography.body.fontWeight};
+    line-height: ${typography.body.lineHeight};
     --a2ui-color-background: var(--dsw-alias-bg-layer-1, #ffffff);
     --a2ui-color-surface: var(--dsw-alias-card-fill, #f8fafc);
     --a2ui-color-on-background: var(--dsw-alias-label-primary, #111827);
@@ -57,15 +62,15 @@ const theme = `
     --a2ui-column-gap: 12px;
     --a2ui-row-gap: 12px;
     --a2ui-border-radius: 8px;
-    --a2ui-font-size: 14px;
+    --a2ui-font-size: ${typography.body.fontSize}px;
     --a2ui-font-size-xs: 12px;
     --a2ui-font-size-s: 13px;
-    --a2ui-font-size-m: 14px;
+    --a2ui-font-size-m: var(--a2ui-font-size);
     --a2ui-font-size-l: 16px;
     --a2ui-font-size-xl: 18px;
     --a2ui-font-size-2xl: 20px;
     --a2ui-line-height-headings: 1.3;
-    --a2ui-line-height-body: 1.5;
+    --a2ui-line-height-body: ${typography.body.lineHeight};
     --a2ui-label-font-size: 13px;
     --a2ui-label-font-weight: 500;
     --a2ui-card-margin: 0;
@@ -87,6 +92,16 @@ const theme = `
     --a2ui-tabs-header-color: var(--dsw-alias-label-secondary, #6b7280);
   }
 
+  .lens .a2ui-tab-button {
+    font-family: inherit;
+    font-size: ${typography.tab.fontSize}px;
+    font-weight: ${typography.tab.fontWeight};
+  }
+
+  .lens .a2ui-tab-button-active {
+    font-weight: ${typography.activeTabWeight};
+  }
+
   .lens a2ui-basic-row {
     flex-wrap: wrap;
     align-items: stretch;
@@ -103,7 +118,7 @@ const basic = basicCatalog.copyWith({
 })
 
 function PlainText({ markdown }: MarkdownComponentProps) {
-  return <>{markdown}</>
+  return <span style={plainTextStyle}>{markdown}</span>
 }
 
 export function officialFormSource(model: DataModel, selections: ReadonlySet<string>): FormSource {
@@ -124,7 +139,7 @@ export function officialFormSource(model: DataModel, selections: ReadonlySet<str
 }
 
 function dataCatalog(render: OfficialProps['renderExtension'], selections: ReadonlySet<string>) {
-  const extensionComponents = ['Table', 'Chart', 'Stat', 'Badge', 'StyledText'].map(name =>
+  const extensionComponents = ['Table', 'Chart', 'Stat', 'Badge', 'StyledText', 'ImageGallery', 'File'].map(name =>
     createComponentImplementation(
       { name, schema: z.object({ sourceId: z.string() }) },
       ({ props }) => <>{render(props.sourceId)}</>,
@@ -152,9 +167,7 @@ function dataCatalog(render: OfficialProps['renderExtension'], selections: Reado
         {props.title && (
           <div
             style={{
-              fontSize: props.nested ? 14.5 : 16,
-              fontWeight: 600,
-              lineHeight: 1.35,
+              ...(props.nested ? typography.subtitle : typography.title),
               color: 'var(--a2ui-color-on-surface)',
             }}
           >
@@ -164,8 +177,7 @@ function dataCatalog(render: OfficialProps['renderExtension'], selections: Reado
         {props.subtitle && (
           <div
             style={{
-              fontSize: 12.5,
-              lineHeight: 1.5,
+              ...typography.caption,
               color: 'var(--a2ui-text-caption-color, #6b7280)',
             }}
           >
@@ -198,6 +210,10 @@ export function mountSurface({ state, onSubmit, renderExtension, defaultButtonLa
   // The Web submit button explains validation errors on click.
   const components = built.message.createSurface.components.map(node => {
     const sourceId = node.id
+    const component = typeof sourceId === 'string' ? state.components.get(sourceId)?.component : undefined
+    if (component === 'ImageGallery' || component === 'File') {
+      return { id: sourceId, component, '@catalogId': DATA_CATALOG_ID, sourceId }
+    }
     if (node.component === 'Button' && node['@checks']) {
       return { id: sourceId, component: 'SubmitButton', '@catalogId': DATA_CATALOG_ID, sourceId }
     }

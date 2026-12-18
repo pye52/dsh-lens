@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isBinding } from '../shared/schema.js'
+import { LensFile, LensImageGallery } from './attachments.js'
+import { typography } from './typography.js'
 import type { SurfaceStore } from '../shared/reducer.js'
 import type { A2UIComponentNode } from '../shared/types.js'
 import { useLensT } from './locale.js'
@@ -67,8 +69,8 @@ export const LensCard: React.FC<ComponentRenderProps> = ({ node, renderChild }) 
     >
       {(title || subtitle) && (
         <div>
-          {title && <div style={{ fontWeight: 600, fontSize: 16, color: cssVar.text }}>{title}</div>}
-          {subtitle && <div style={{ fontSize: 12.5, color: cssVar.muted, marginTop: 4 }}>{subtitle}</div>}
+          {title && <div style={{ ...typography.title, color: cssVar.text }}>{title}</div>}
+          {subtitle && <div style={{ ...typography.caption, color: cssVar.muted, marginTop: 4 }}>{subtitle}</div>}
         </div>
       )}
       {node.children?.map((id) => (
@@ -110,9 +112,10 @@ export const LensTabs: React.FC<ComponentRenderProps> = ({ node, renderChild }) 
               borderBottom: idx === active ? `2px solid ${cssVar.accent}` : '2px solid transparent',
               background: 'transparent',
               color: idx === active ? cssVar.accent : cssVar.muted,
-              fontWeight: idx === active ? 600 : 400,
+              fontFamily: 'inherit',
+              fontWeight: idx === active ? typography.activeTabWeight : typography.tab.fontWeight,
+              fontSize: typography.tab.fontSize,
               cursor: 'pointer',
-              fontSize: 13,
             }}
           >
             {labels[idx] ?? t('tabs.defaultLabel', { index: idx + 1 })}
@@ -128,17 +131,24 @@ export const LensDivider: React.FC<ComponentRenderProps> = () => (
   <div style={{ height: 1, background: cssVar.border, width: '100%' }} />
 )
 
+export const plainTextStyle: React.CSSProperties = {
+  ...typography.body,
+  fontFamily: 'inherit',
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+}
+
 export const LensText: React.FC<ComponentRenderProps> = ({ node, store }) => {
   const text = useResolvedProp<string>(store, node.props?.text, '')
   const variant = (node.props?.variant as string | undefined) ?? 'body'
   const styles: Record<string, React.CSSProperties> = {
-    h1: { fontSize: 18, fontWeight: 700, color: cssVar.text },
-    h2: { fontSize: 15, fontWeight: 600, color: cssVar.text },
-    body: { fontSize: 13.5, color: cssVar.text, lineHeight: 1.55 },
-    caption: { fontSize: 12, color: cssVar.muted },
-    muted: { fontSize: 13, color: cssVar.muted },
+    h1: { ...typography.title, color: cssVar.text },
+    h2: { ...typography.subtitle, color: cssVar.text },
+    body: { color: cssVar.text },
+    caption: { ...typography.caption, color: cssVar.muted },
+    muted: { ...typography.caption, color: cssVar.muted },
   }
-  return <div style={styles[variant] ?? styles.body}>{text}</div>
+  return <div style={{ ...plainTextStyle, ...(styles[variant] ?? styles.body) }}>{text}</div>
 }
 
 export const LensBadge: React.FC<ComponentRenderProps> = ({ node, store }) => {
@@ -164,8 +174,7 @@ export const LensBadge: React.FC<ComponentRenderProps> = ({ node, store }) => {
         display: 'inline-block',
         padding: '2px 8px',
         borderRadius: 999,
-        fontSize: 12,
-        fontWeight: 500,
+        ...typography.badge,
         background: bgMap[tone] ?? bgMap.neutral,
         color: colorMap[tone] ?? colorMap.neutral,
       }}
@@ -230,7 +239,7 @@ export const LensTable: React.FC<ComponentRenderProps> = ({ node, store }) => {
   return (
     <div>
       <div style={{ overflowX: 'auto', border: `1px solid ${cssVar.border}`, borderRadius: 8 }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', ...typography.table }}>
           <thead>
             <tr>
               {columns.map((col) => {
@@ -615,6 +624,8 @@ export const CATALOG_REGISTRY: Record<string, React.FC<ComponentRenderProps>> = 
   Text: LensText,
   Badge: LensBadge,
   Stat: LensStat,
+  ImageGallery: LensImageGallery,
+  File: LensFile,
   Table: LensTable,
   Chart: LensChart,
   Button: LensButton,

@@ -7,6 +7,8 @@ export const SUPPORTED_LOCALES = ['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'
 export type LensLocaleCode = (typeof SUPPORTED_LOCALES)[number]
 
 const zh = {
+  'file.preview': '预览',
+  'file.download': '下载',
   'instructions.invalid': '请将 <lens> 和 </lens> 成对使用，不要嵌套。',
   'instructions.missing': '没有可更新的界面。请在标识外补充业务问题，先生成界面。',
   'instructions.failed': '界面未更新，请补充所需数据或明确要修改的内容后重试。',
@@ -30,6 +32,8 @@ const zh = {
 export type LensLocaleKey = keyof typeof zh
 
 const en = {
+  'file.preview': 'Preview',
+  'file.download': 'Download',
   'instructions.invalid': 'Use matching <lens> and </lens> tags without nesting.',
   'instructions.missing': 'No view to update. Add a request outside the tags to create one first.',
   'instructions.failed': 'View unchanged. Check the data and specify the changes, then retry.',
@@ -51,6 +55,8 @@ const en = {
 } satisfies Record<LensLocaleKey, string>
 
 const ja = {
+  'file.preview': 'プレビュー',
+  'file.download': 'ダウンロード',
   'instructions.invalid': '上記の <lens> と </lens> は入れ子にせず、対で使ってください。',
   'instructions.missing': '更新できる画面がありません。タグの外に依頼を追加して画面を作成してください。',
   'instructions.failed': '画面を更新できませんでした。データと変更内容を確認して再試行してください。',
@@ -72,6 +78,8 @@ const ja = {
 } satisfies Record<LensLocaleKey, string>
 
 const es = {
+  'file.preview': 'Vista previa',
+  'file.download': 'Descargar',
   'instructions.invalid': 'Usa <lens> y </lens> en pares sin anidarlos.',
   'instructions.missing': 'No hay vista que actualizar. Añade una solicitud fuera de las etiquetas para crearla.',
   'instructions.failed': 'No se actualizó la vista. Revisa los datos y especifica los cambios.',
@@ -93,6 +101,8 @@ const es = {
 } satisfies Record<LensLocaleKey, string>
 
 const fr = {
+  'file.preview': 'Aperçu',
+  'file.download': 'Télécharger',
   'instructions.invalid': 'Utilisez <lens> et </lens> par paires sans les imbriquer.',
   'instructions.missing': 'Aucune vue à modifier. Ajoutez une demande hors des balises pour en créer une.',
   'instructions.failed': 'Vue inchangée. Vérifiez les données et précisez les modifications avant de réessayer.',
@@ -114,6 +124,8 @@ const fr = {
 } satisfies Record<LensLocaleKey, string>
 
 const de = {
+  'file.preview': 'Vorschau',
+  'file.download': 'Herunterladen',
   'instructions.invalid': 'Verwende <lens> und </lens> paarweise und ohne Verschachtelung.',
   'instructions.missing': 'Keine Ansicht vorhanden. Erstelle zuerst eine mit einer Anfrage außerhalb der Tags.',
   'instructions.failed': 'Ansicht unverändert. Prüfe die Daten und beschreibe die Änderungen genauer.',
@@ -135,6 +147,8 @@ const de = {
 } satisfies Record<LensLocaleKey, string>
 
 const ru = {
+  'file.preview': 'Просмотр',
+  'file.download': 'Скачать',
   'instructions.invalid': 'Используйте парные теги <lens> и </lens> без вложенности.',
   'instructions.missing': 'Нет представления для обновления. Добавьте запрос вне тегов, чтобы создать его.',
   'instructions.failed': 'Не удалось обновить представление. Проверьте данные и уточните изменения.',
@@ -156,6 +170,8 @@ const ru = {
 } satisfies Record<LensLocaleKey, string>
 
 const pt = {
+  'file.preview': 'Prévia',
+  'file.download': 'Baixar',
   'instructions.invalid': 'Use <lens> e </lens> em pares, sem aninhamento.',
   'instructions.missing': 'Não há visualização para atualizar. Faça um pedido fora das tags para criar uma.',
   'instructions.failed': 'Visualização inalterada. Confira os dados e especifique as alterações antes de tentar novamente.',

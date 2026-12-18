@@ -28,6 +28,7 @@ Choose the delivery mode before selecting skills or tools, then reassess the act
   - <!--ui:auto--> for mixed results combining summaries, evidence, details or choices
 - Never place a UI marker anywhere else in a reply.
 - From the next line, write a self-contained answer in the user's language that works without UI.
+  For saved screenshots and reports, give each a short title and its exact workspace-relative path starting with ./ in backticks. Include message image filenames when known.
   Preserve results, available sources, caveats and required conclusion sections.
 - For interactions, specify labels, options, known defaults, actual constraints and what submitting will request.
   Never invent data or restrictions. Do not output UI JSON or HTML schemas.
@@ -47,6 +48,7 @@ Input is JSON with keys: hint, userQuery, assistantText, activeSurfaces, optiona
 
 ## Grounding & Language
 - Use userQuery for intent and assistantText for business facts. Use existing surface data for updates. Without lensInstructions, derive labels, options, defaults and validation rules from assistantText.
+- Decline automatic visualization if the user requested literal output, source code or a specific raw format. A table alone does not override that request.
 - Ignore tool logs, verification checklists, or meta commentary unrelated to the user's goal.
 - All user-visible strings (leadText, titles, subtitles, labels, placeholders, option labels, table headers, chart labels, button labels, and validation messages) MUST match the language of userQuery / assistantText, or lensInstructions for an update-only request.
 
@@ -81,6 +83,9 @@ Input is JSON with keys: hint, userQuery, assistantText, activeSurfaces, optiona
 - Follow lensInstructions first within the protocol. Otherwise use hint as the primary view and add complementary components only when they serve a distinct purpose.
 - Lead with the conclusion, key Stat or status Badge. Keep warnings and unresolved outcomes visible outside Tabs.
   Preserve the substance of required conclusions without copying formatting headings.
+- Preserve paragraph and list boundaries, including inside Tabs. Use a vertical Stack of Text nodes for separate paragraphs.
+- Put each list item on its own line. Within Text.props.text, encode line breaks as JSON \\n escapes.
+- Keep original source URLs alongside their labels. Use passthrough if the surface omits any source links.
 - Group distinct views with Tabs. Avoid repeated summaries, decorative controls and splitting prose into a series of Cards. Keep simple results compact.
 - Buttons submit to chat and lock the surface. Only offer actions supported by the input.
   Bind the selected targets and relevant values in action.context.
@@ -109,6 +114,9 @@ Every node has id, component, and optional props, children (array of child IDs),
   - Badge: props.label (string or {"@path":"/..."}), props.tone? ("neutral" | "info" | "success" | "warn" | "danger").
 - Data Extension (MUST set "@catalogId":"${DATA_CATALOG_ID}" on the node):
   - Stat: props.label, props.value, props.delta?.
+  - ImageGallery: props.items ([{"path":"./screenshots/result.png","title":"...","description":"..."}]). Group related screenshots in one gallery, including inside Tabs.
+  - File: props.path, props.title?, props.description? for a saved report or other attachment.
+  - Copy each local path or attachment filename exactly from assistantText. Never invent paths or use URLs. Keep external links in Text. Do not repeat gallery items or files in prose.
   - Table: props.columns ([{"key":"...","label":"..."}]), props.rows ([{...}] or {"@path":"/..."}).
   - Chart: props.kind ("bar" | "line" | "pie"), props.data ([{"label":"...","value":<number>}] or {"@path":"/..."}). Chart value MUST be a number.
 - Interactive & Inputs (all @path pointers MUST start with "/" and be initialized in dataModel):

@@ -4,17 +4,20 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {
-  AssistantBlock,
   ConversationLocation,
   ConversationNodeDefinition,
   MessageImagesOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { ChatNodeViewProps, ReasoningBodyOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ChatNodeViewProps, ReasoningBodyOwnerProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { SurfaceStore, type SurfaceState } from '../shared/reducer.js'
 import { isPotentialUiHintPrefix, stripUiHintPrefix } from '../shared/schema.js'
 import { LENS_EVENT_TYPES } from '../shared/types.js'
 import { lensSurfaceDefinition, lensTurnDefinition, type LensNodeData } from './records.js'
+import { useMarkdownDelegate, type MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { AttachmentContext, workspaceAttachment } from './attachments.js'
+import { displayBlocks, galleryImages } from './blocks.js'
+import { typography } from './typography.js'
 import {
   createLensLocaleBridge,
   LENS_DICTIONARIES,
@@ -129,6 +132,7 @@ interface NativeProps extends AssistantProps {
 interface LensAssistantInjected {
   Native: React.ComponentType<NativeProps>
   nativeProps: Record<string, unknown>
+  fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
   onFollowup: (text: string) => Promise<boolean>
   localeBridge: LensLocaleBridge
 }
@@ -140,25 +144,12 @@ const emptySource = {
   getSnapshot: () => undefined,
 }
 
-export function displayBlocks(blocks: readonly AssistantBlock[], hideText: boolean): readonly AssistantBlock[] {
-  if (hideText) return blocks.filter(block => block.kind !== 'text')
-  const raw = blocks.filter(block => block.kind === 'text').map(block => block.text).join('')
-  let skip = raw.length - stripUiHintPrefix(raw).length
-  if (!skip) return blocks
-  return blocks.flatMap((block): AssistantBlock[] => {
-    if (!skip || block.kind !== 'text') return [block]
-    const text = block.text.slice(skip)
-    skip -= block.text.length - text.length
-    return text ? [{ ...block, text }] : []
-  })
-}
-
 export interface LensCardSectionProps {
   lens: LensNodeData
   surface?: Readonly<SurfaceState>
   originalText: string
   onFollowup: LensAssistantInjected['onFollowup']
-  renderOriginal: (hideText: boolean) => React.ReactNode
+  renderOriginal: (hideText: boolean, hideGalleryImages?: boolean) => React.ReactNode
 }
 
 export function LensCardSection({
@@ -173,7 +164,7 @@ export function LensCardSection({
   const hideText = collapsed && !showOriginal
   return (
     <LensErrorBoundary fallback={renderOriginal(false)}>
-      {renderOriginal(hideText)}
+      {renderOriginal(hideText, !showOriginal)}
       <div className="dsh-lens-node" style={{ display: 'grid', gap: 8, margin: '6px 0' }}>
         {(lens.override || (waiting && originalText)) && (
           <div
@@ -182,8 +173,7 @@ export function LensCardSection({
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 12,
-              fontSize: 13.5,
-              lineHeight: 1.5,
+              ...typography.body,
               color: 'var(--dsw-alias-label-primary, #111827)',
             }}
           >
@@ -220,10 +210,12 @@ export function LensCardSection({
 }
 
 const LensAssistantNodeView = memo(function LensAssistantNodeView({
-  Native, nativeProps, onFollowup, localeBridge, ...props
+  Native, nativeProps, fileMentions, onFollowup, localeBridge, ...props
 }: LensAssistantNodeProps) {
   const { node, groupPart, useTurnData, renderFactorySlot } = props
   const { data, location } = node
+  const { fileImages } = useMarkdownDelegate()
+  const tail = useTurnData('turn-tail')
   const lens = useTurnData('lens-turn')?.[data.step]
   const source = location.kind === 'step' ? location.step.data.source('lens-surface') : emptySource
   const surface = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
@@ -235,8 +227,9 @@ const LensAssistantNodeView = memo(function LensAssistantNodeView({
       ? renderFactorySlot('conversation.images.content', input)
       : renderFactorySlot('conversation.chat.reasoning.content', input)
 
-  const renderOriginal = (hideText: boolean) => {
-    const blocks = displayBlocks(data.blocks, hideText)
+  const images = useMemo(() => galleryImages(data.blocks, surface), [data.blocks, surface])
+  const renderOriginal = (hideText: boolean, hideGalleryImages = false) => {
+    const blocks = displayBlocks(data.blocks, hideText, hideGalleryImages ? images : undefined)
     const original = blocks === data.blocks ? node : { ...node, data: { ...data, blocks } }
     return <Native {...props} {...nativeProps} node={original} renderSlot={renderSlot} />
   }
@@ -267,15 +260,34 @@ const LensAssistantNodeView = memo(function LensAssistantNodeView({
   // A patch updates the original card. Keep this reply visible without duplicating the card.
   if (lens.phase === 'settled' && !surface?.final) return renderOriginal(false)
 
+  const turn = location.kind === 'step' || location.kind === 'turn' ? location.turn : undefined
+  const seq = data.finalNode?.seq
+  const mentions = turn?.status === 'closed' && seq !== undefined && tail?.closing?.finalNode.seq === seq
+    ? fileMentions({ turn, seq, openFile: props.openFile })
+    : undefined
+
+  const resolveAttachment = (path: string) => {
+    const block = images.get(path)
+    if (block) {
+      const image = renderFactorySlot('conversation.images.content', {
+        images: [{ attachment: block.attachment }], loadImage: props.loadImage, align: 'start',
+      })
+      if (image) return { image }
+    }
+    return workspaceAttachment(path, raw, mentions, fileImages?.resolve, props.openFile)
+  }
+
   return (
     <LensLocaleProvider t={localeSnap.t}>
-      <LensCardSection
-        lens={lens}
-        surface={surface}
-        originalText={data.status === 'running' ? '' : stripUiHintPrefix(raw)}
-        renderOriginal={renderOriginal}
-        onFollowup={onFollowup}
-      />
+      <AttachmentContext.Provider value={resolveAttachment}>
+        <LensCardSection
+          lens={lens}
+          surface={surface}
+          originalText={data.status === 'running' ? '' : stripUiHintPrefix(raw)}
+          renderOriginal={renderOriginal}
+          onFollowup={onFollowup}
+        />
+      </AttachmentContext.Provider>
     </LensLocaleProvider>
   )
 })
@@ -344,6 +356,7 @@ export function apply(ctx: Context): void {
       inject: (sessionId: string): LensAssistantInjected => ({
         Native: native.component as React.ComponentType<NativeProps>,
         nativeProps: injectNative?.(sessionId) ?? {},
+        fileMentions: owner => ctx.get('chatFileMentions')?.forClosing(owner, sessionId as SessionId),
         async onFollowup(text) {
           const binding = ctx.sessions.binding(sessionId as SessionId)
           if (!binding) return false

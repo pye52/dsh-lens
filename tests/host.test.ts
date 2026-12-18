@@ -467,3 +467,58 @@ describe('新版宿主集成', () => {
     expect(records().some(record => record.data.phase === 'settled')).toBe(false)
   })
 })
+
+describe('无界面标记的结构化回复', () => {
+  const table = '已完成查询。\n\n| 日期 | 天气 |\n| :--- | ---: |\n| 周六 | 雨 |'
+
+  it('最终提交后只转换一次，保留原始表格和用户问题', async () => {
+    const { send, adapter, records } = await createSession([table, lines(meta, create, components)])
+    await send('查询杭州天气，整理成表格')
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    expect(adapter.requests).toHaveLength(2)
+    expect(JSON.parse(adapter.requests[1].messages[0].content[0].text)).toMatchObject({
+      userQuery: '查询杭州天气，整理成表格', assistantText: table, hint: 'table',
+    })
+  })
+
+  it('多章节结合本轮真实图片交付触发，下一轮不复用图片信号', async () => {
+    const reply = '## 出行建议\n优先地铁\n## 穿衣建议\n携带雨衣'
+    const { send, agent, ctx, records, adapter } = await createSession([
+      'tool', reply, lines(meta, create, components), reply,
+    ])
+    ctx.tools.register({
+      name: 'orders', description: '保存天气截图', parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'number' }, render: () => [{ type: 'text', text: '已保存' }] },
+      async execute() {
+        agent.session.append('deliverables/presented', {
+          turn: 1, callId: 'call-1', files: [{ path: '/work/weather.png' }],
+        })
+        return 1
+      },
+    })
+    await send('查询天气并保存截图')
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    expect(JSON.parse(adapter.requests[2].messages[0].content[0].text).hint).toBe('auto')
+    await send('重新描述建议')
+    expect(adapter.requests).toHaveLength(4)
+    expect(records().every(record => record.data.turn === 1)).toBe(true)
+  })
+
+  it('跳过纯文本、源码要求和代码围栏中的示例表格', async () => {
+    const { send, adapter, records } = await createSession([table, table, '~~~md\n' + table + '\n~~~'])
+    await send('以纯文本回复')
+    await send('只返回 Markdown 源码')
+    await send('演示语法')
+    expect(adapter.requests).toHaveLength(3)
+    expect(records()).toEqual([])
+  })
+
+  it('混合内容使用自动提示，界面模型可拒绝转换', async () => {
+    const reply = '## 天气\n' + table + '\n## 出行\n带伞'
+    const { send, adapter, records } = await createSession([reply, lines({ type: 'meta', shouldRender: false })])
+    await send('天气和出行建议')
+    await vi.waitFor(() => expect(records().at(-1)?.data.reason).toBe('sidecar_declined_render'))
+    expect(JSON.parse(adapter.requests[1].messages[0].content[0].text).hint).toBe('auto')
+    expect(records().some(record => record.data.final)).toBe(false)
+  })
+})

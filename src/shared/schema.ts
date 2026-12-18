@@ -61,6 +61,28 @@ export function isBinding(value: unknown): value is A2UIBinding {
   return isRecord(value) && typeof value['@path'] === 'string' && value['@path'].startsWith('/')
 }
 
+export function isImagePath(path: string): boolean {
+  return /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(path)
+}
+
+export interface FileReference extends Record<string, unknown> {
+  path: string
+  title?: string
+  description?: string
+}
+
+function isFileReference(item: unknown): item is FileReference {
+  if (!isRecord(item) || typeof item.path !== 'string' || !item.path.trim()) return false
+  if (/^(?![a-z]:[\\/])[a-z][\w+.-]*:|^[/\\]{2}|[\x00-\x1f]/i.test(item.path)) return false
+  if (item.title !== undefined && typeof item.title !== 'string') return false
+  return item.description === undefined || typeof item.description === 'string'
+}
+
+export function fileReferences(node: A2UIComponentNode): FileReference[] {
+  if (node.component === 'File') return [node.props as FileReference]
+  return node.props!.items as FileReference[]
+}
+
 export function validateComponentNode(raw: unknown): A2UIComponentNode | null {
   if (!isRecord(raw)) return null
   if (typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 128) return null
@@ -89,6 +111,14 @@ export function validateComponentNode(raw: unknown): A2UIComponentNode | null {
 
   if (isRecord(raw.props)) {
     node.props = raw.props
+  }
+
+  if (node.component === 'File' && !isFileReference(node.props)) return null
+  if (node.component === 'ImageGallery') {
+    const items = node.props?.items
+    if (!Array.isArray(items) || !items.length) return null
+    if (!items.every(isFileReference)) return null
+    if (!items.every(item => isImagePath(item.path))) return null
   }
 
   if (isRecord(raw.action) && isRecord(raw.action.context)) {
@@ -125,7 +155,10 @@ function parseComponents(items: unknown[]): A2UIComponentNode[] | null {
   for (const item of items) {
     const node = validateComponentNode(item)
     if (node) components.push(node)
-    else if (isRecord(item) && '@checks' in item) return null
+    else if (isRecord(item)) {
+      if ('@checks' in item) return null
+      if (item.component === 'ImageGallery' || item.component === 'File') return null
+    }
   }
   return components
 }

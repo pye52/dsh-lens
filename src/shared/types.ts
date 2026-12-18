@@ -18,6 +18,8 @@ export const MVP_COMPONENT_NAMES = [
   'Text',
   'Badge',
   'Stat',
+  'ImageGallery',
+  'File',
   'Table',
   'Chart',
   'Button',

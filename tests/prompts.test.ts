@@ -41,6 +41,14 @@ describe('prompts', () => {
     expect(sidecar).toMatch(/"passthrough".*sources.*caveats.*required conclusions/)
   })
 
+  it('保留标签页中的段落、列表换行和来源链接', () => {
+    const prompt = buildSidecarSystemPrompt()
+    expect(prompt).toContain('vertical Stack of Text nodes')
+    expect(prompt).toContain('each list item on its own line')
+    expect(prompt).toContain('JSON \\n escapes')
+    expect(prompt).toContain('original source URLs')
+  })
+
   it('exposes the action prefix without leaking A2UI schema to the main agent', () => {
     expect(MAIN_AGENT_LENS_PROMPT).toContain('[A2UI Action]')
     expect(MAIN_AGENT_LENS_PROMPT).not.toContain('createSurface')

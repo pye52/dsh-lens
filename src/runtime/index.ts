@@ -21,6 +21,7 @@ import {
   type LensStatusEvent,
   type LensSurfaceEvent,
 } from '../shared/types.js'
+import { presentedImageTurn, requestsLiteralOutput, structuredHint } from './structured.js'
 import { StreamLensGate } from './gate.js'
 import { startDiagnostics } from './logger.js'
 import { splitLensInput } from './instructions.js'
@@ -135,13 +136,30 @@ function extractLatestUserQuery(session: Session): string {
   return ''
 }
 
-function interceptExplicitReply(gate: StreamLensGate, event: SessionEvent | undefined): void {
+function interceptCommittedReply(
+  gate: StreamLensGate,
+  event: SessionEvent | undefined,
+  explicit: string | undefined,
+  presentedImage: boolean,
+  session: Session,
+): string | undefined {
   if (event?.type !== 'assistant/message' || event.data.interrupted) return
   const blocks = event.data.message.content
   if (blocks.some(block => block.type === 'tool-call')) return
   const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('')
-  const prefix = parseUiHintPrefix(text)
-  gate.intercept(prefix?.rest ?? text, prefix?.hint)
+  if (explicit) {
+    const prefix = parseUiHintPrefix(text)
+    gate.intercept(prefix?.rest ?? text, prefix?.hint)
+    return
+  }
+
+  const hasImage = presentedImage || blocks.some(block => block.type === 'image')
+  const hint = structuredHint(text, hasImage)
+  if (!hint) return
+  const query = extractLatestUserQuery(session)
+  if (requestsLiteralOutput(query)) return
+  gate.intercept(text, hint)
+  return query
 }
 
 function extractSurfaceEventsFromLog(events: readonly SessionEvent[]): LensSurfaceEvent[] {
@@ -163,6 +181,7 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
   const hydratedSessions = new Set<SessionId>()
   const activeAttempts = new Map<SessionId, ActiveAttempt>()
   const instructions = new Map<SessionId, string>()
+  const imageTurns = new Map<SessionId, number>()
   const inFlightPipelines = new Set<Promise<void>>()
 
   const appendRecord: AppendRecord = (session, type, data) => {
@@ -207,6 +226,7 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
     activeAttempts.get(sessionId)?.gate.dispose()
     activeAttempts.delete(sessionId)
     instructions.delete(sessionId)
+    imageTurns.delete(sessionId)
     sidecars.delete(sessionId)
     hydratedSessions.delete(sessionId)
   }
@@ -248,6 +268,7 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
     }
     activeAttempts.clear()
     instructions.clear()
+    imageTurns.clear()
     sidecars.clear()
     hydratedSessions.clear()
     await Promise.allSettled([...inFlightPipelines])
@@ -276,7 +297,9 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
     return active
   }
 
-  const transform = (agent: Agent, active: ActiveAttempt, lensInstructions?: string) => {
+  const transform = (
+    agent: Agent, active: ActiveAttempt, lensInstructions?: string, query?: string,
+  ) => {
     const { session } = agent
     const route = resolveSidecarRoute(agent, config)
     if (!route) {
@@ -290,7 +313,7 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
     const task = runSidecarPipeline({
       session,
       active,
-      userQuery: replyOnly || active.committedSeq === undefined ? '' : extractLatestUserQuery(session),
+      userQuery: replyOnly || active.committedSeq === undefined ? '' : query ?? extractLatestUserQuery(session),
       lensInstructions,
       ...route,
       logger: ctx.logger,
@@ -324,7 +347,12 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
   }
 
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'turn/end') instructions.delete(session.id)
+    if (event.type === 'turn/end') {
+      instructions.delete(session.id)
+      imageTurns.delete(session.id)
+    }
+    const turn = presentedImageTurn(event)
+    if (turn !== undefined) imageTurns.set(session.id, turn)
   })
 
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
@@ -381,9 +409,14 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
     const { outcome } = frame
     if (outcome.kind === 'committed' && outcome.eventType === 'assistant/message') {
       active.committedSeq = Number(outcome.seq)
-      if (explicit) interceptExplicitReply(gate, session.eventAt(outcome.seq))
+      let query: string | undefined
+      if (gate.currentPhase !== 'intercepted' && gate.currentPhase !== 'fallback') {
+        query = interceptCommittedReply(
+          gate, session.eventAt(outcome.seq), explicit, imageTurns.get(session.id) === active.turn, session,
+        )
+      }
       if (gate.currentPhase === 'intercepted') {
-        void transform(agent, active, explicit)
+        void transform(agent, active, explicit, query)
         return
       }
     } else if (gate.currentPhase === 'intercepted') {
