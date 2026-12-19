@@ -92,6 +92,11 @@ const theme = `
     --a2ui-tabs-header-color: var(--dsw-alias-label-secondary, #6b7280);
   }
 
+  .lens .a2ui-tab-bar {
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
   .lens .a2ui-tab-button {
     font-family: inherit;
     font-size: ${typography.tab.fontSize}px;

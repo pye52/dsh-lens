@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { CartesianChart } from './cartesian.js'
 import { isBinding } from '../shared/schema.js'
 import { LensFile, LensImageGallery } from './attachments.js'
 import { typography } from './typography.js'
@@ -100,7 +101,7 @@ export const LensTabs: React.FC<ComponentRenderProps> = ({ node, renderChild }) 
   const [active, setActive] = useState(0)
   return (
     <div>
-      <div style={{ display: 'flex', gap: 6, borderBottom: `1px solid ${cssVar.border}`, marginBottom: 10 }}>
+      <div style={{ display: 'flex', overflowX: 'auto', whiteSpace: 'nowrap', gap: 6, borderBottom: `1px solid ${cssVar.border}`, marginBottom: 10 }}>
         {children.map((id, idx) => (
           <button
             key={id}
@@ -200,8 +201,9 @@ export const LensStat: React.FC<ComponentRenderProps> = ({ node, store }) => {
         border: `1px solid ${cssVar.border}`,
         borderRadius: 10,
         padding: '12px 14px',
-        minWidth: 120,
-        flex: 1,
+        minWidth: 0,
+        overflowWrap: 'anywhere',
+        flex: '1 1 140px',
       }}
     >
       <div style={{ fontSize: 12, color: cssVar.muted }}>{label}</div>
@@ -305,23 +307,17 @@ export const LensTable: React.FC<ComponentRenderProps> = ({ node, store }) => {
   )
 }
 
-function truncateLabel(label: string, max = 10): string {
-  return label.length > max ? `${label.slice(0, max - 1)}…` : label
-}
-
 export const LensChart: React.FC<ComponentRenderProps> = ({ node, store }) => {
   const t = useLensT()
   const kind = (node.props?.kind as 'bar' | 'line' | 'pie' | undefined) ?? 'bar'
   const data = useResolvedProp<Array<{ label: string; value: number }>>(store, node.props?.data, [])
   const [hovered, setHovered] = useState<number | null>(null)
-  const maxVal = Math.max(1, ...data.map((d) => Number(d.value) || 0))
   const palette = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2']
-  const gridYs = [15, 52, 88]
 
   if (data.length === 0) return <div style={{ fontSize: 12, color: cssVar.muted }}>{t('chart.empty')}</div>
 
   return (
-    <div>
+    <div style={{ minWidth: 0, width: '100%' }}>
       {kind === 'pie' ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <svg width={150} height={150} viewBox="0 0 100 100">
@@ -366,82 +362,7 @@ export const LensChart: React.FC<ComponentRenderProps> = ({ node, store }) => {
           </div>
         </div>
       ) : (
-        <svg width="100%" height={160} viewBox="0 0 400 160" style={{ overflow: 'visible' }}>
-          {gridYs.map((gy) => (
-            <line
-              key={gy}
-              x1={24}
-              y1={gy}
-              x2={376}
-              y2={gy}
-              stroke={cssVar.border}
-              strokeWidth={1}
-              strokeDasharray="3 3"
-            />
-          ))}
-          {kind === 'bar' &&
-            data.map((d, i) => {
-              const barW = Math.max(14, 340 / data.length - 10)
-              const x = 30 + i * (340 / data.length)
-              const h = (Math.max(0, d.value) / maxVal) * 110
-              const y = 125 - h
-              return (
-                <g key={d.label} onMouseEnter={() => setHovered(i)} onMouseLeave={() => setHovered(null)}>
-                  <title>{`${d.label}: ${d.value}`}</title>
-                  <rect
-                    x={x}
-                    y={y}
-                    width={barW}
-                    height={h}
-                    rx={4}
-                    fill={palette[i % palette.length]}
-                    opacity={hovered === null || hovered === i ? 1 : 0.45}
-                  />
-                  <text x={x + barW / 2} y={y - 5} textAnchor="middle" fontSize={10} fill={cssVar.text}>
-                    {d.value}
-                  </text>
-                  <text x={x + barW / 2} y={145} textAnchor="middle" fontSize={10} fill={cssVar.muted}>
-                    {truncateLabel(d.label)}
-                  </text>
-                </g>
-              )
-            })}
-          {kind === 'line' && (
-            <>
-              <polyline
-                fill="none"
-                stroke={palette[0]}
-                strokeWidth={2.5}
-                points={data
-                  .map((d, i) => {
-                    const x = 30 + (i * 340) / Math.max(1, data.length - 1)
-                    const y = 125 - (Math.max(0, d.value) / maxVal) * 110
-                    return `${x},${y}`
-                  })
-                  .join(' ')}
-              />
-              {data.map((d, i) => {
-                const x = 30 + (i * 340) / Math.max(1, data.length - 1)
-                const y = 125 - (Math.max(0, d.value) / maxVal) * 110
-                const active = hovered === i
-                return (
-                  <g key={d.label} onMouseEnter={() => setHovered(i)} onMouseLeave={() => setHovered(null)}>
-                    <title>{`${d.label}: ${d.value}`}</title>
-                    <circle cx={x} cy={y} r={active ? 6 : 4} fill={palette[0]} />
-                    {active && (
-                      <text x={x} y={y - 9} textAnchor="middle" fontSize={10} fontWeight={600} fill={cssVar.text}>
-                        {d.value}
-                      </text>
-                    )}
-                    <text x={x} y={145} textAnchor="middle" fontSize={10} fill={cssVar.muted}>
-                      {truncateLabel(d.label)}
-                    </text>
-                  </g>
-                )
-              })}
-            </>
-          )}
-        </svg>
+        <CartesianChart data={data} kind={kind} palette={palette} colors={cssVar} />
       )}
     </div>
   )
