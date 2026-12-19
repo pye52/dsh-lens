@@ -51,6 +51,7 @@ dsh web
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | `boolean` | `true` | Enable or disable the plugin. |
+| `generationEnabled` | `boolean` | `true` | Allow new visual replies. Turn this off in General → Display to stop new Lens requests while keeping existing cards visible. |
 | `renderer` | `"official-shadow" \| "native-light"` | `"official-shadow"` | Choose between the official A2UI Shadow DOM renderer and the built-in lightweight renderer. |
 | `fallbackTimeoutMs` | `number` | `120000` | Timeout in milliseconds from the start of the UI model request. A timeout restores the original reply. |
 | `sidecarProvider` | `string` | — | Optional LLM provider override for UI sidecar generation (defaults to the active session provider). |

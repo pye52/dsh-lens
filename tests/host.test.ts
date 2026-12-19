@@ -72,7 +72,7 @@ async function createSession(responses: string[], fallbackTimeoutMs = 120_000) {
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(lens, { passthroughMaxChars: 0, fallbackTimeoutMs })
+  const fiber = await ctx.plugin(lens, { passthroughMaxChars: 0, fallbackTimeoutMs })
   const harness = await mountAgentLoopTestHarness(ctx)
   const adapter = new ScriptedAdapter(responses)
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -82,7 +82,9 @@ async function createSession(responses: string[], fallbackTimeoutMs = 120_000) {
     agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
     await agent.whenIdle()
   }
-  return { send, agent, adapter, records, ctx }
+  const generation = (generationEnabled: boolean) =>
+    fiber.update({ passthroughMaxChars: 0, fallbackTimeoutMs, generationEnabled })
+  return { send, agent, adapter, records, ctx, generation }
 }
 
 const meta = { type: 'meta', shouldRender: true, mode: 'collapse' }
@@ -521,4 +523,24 @@ describe('无界面标记的结构化回复', () => {
     expect(JSON.parse(adapter.requests[1].messages[0].content[0].text).hint).toBe('auto')
     expect(records().some(record => record.data.final)).toBe(false)
   })
+})
+
+it('switches generation live and preserves earlier surfaces', async () => {
+  const { send, generation, records, adapter, agent } = await createSession([
+    'First', lines(meta, create, components), '<!--ui:table-->Second', 'Third', lines(meta, create, components),
+  ])
+  await send('First question<lens>Show a card</lens>')
+  await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+  const previous = records()
+  await generation(false)
+  await send('<lens>Update the first card</lens>')
+  await send('Second question<lens>Show a table</lens>')
+  expect(JSON.stringify(adapter.requests[2].messages)).toContain('dsh-lens:awareness no longer apply')
+  expect(adapter.requests).toHaveLength(3)
+  expect(JSON.stringify(adapter.requests[2].messages)).not.toContain('Show a table')
+  expect(records()).toEqual(previous)
+  expect(replay(await agent.session.readEvents()).get(1).steps[0].data.get('lens-surface')).toBeDefined()
+  await generation(true)
+  await send('Third question<lens>Show a card</lens>')
+  await vi.waitFor(() => expect(adapter.requests).toHaveLength(5))
 })

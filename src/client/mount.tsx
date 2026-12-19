@@ -17,6 +17,7 @@ import { lensSurfaceDefinition, lensTurnDefinition, type LensNodeData } from './
 import { useMarkdownDelegate, type MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { AttachmentContext, workspaceAttachment } from './attachments.js'
 import { displayBlocks, galleryImages } from './blocks.js'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { typography } from './typography.js'
 import {
   createLensLocaleBridge,
@@ -292,6 +293,53 @@ const LensAssistantNodeView = memo(function LensAssistantNodeView({
   )
 })
 
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
+  interface SlotMap {
+    'settings.general.group.display.item': { kind: 'list'; scope: 'root'; owner: {} }
+  }
+}
+
+interface DisplayForms {
+  get(id: string): DisplaySettings['hooks']['settings'] & {
+    set(key: 'generationEnabled', value: boolean): Promise<boolean>
+  }
+  whileServed(ids: string[], register: () => () => void): () => void
+}
+
+interface DisplaySettings {
+  hooks: {
+    settings: {
+      getSnapshot(): { status: string; writable: boolean; value?: { generationEnabled: boolean } }
+      subscribe(listener: () => void): () => void
+    }
+  }
+  save(enabled: boolean): Promise<boolean>
+  localeBridge: LensLocaleBridge
+}
+
+function DisplayPreference({ useSettings, save, localeBridge }: InjectFace<DisplaySettings>) {
+  const { t } = useSyncExternalStore(localeBridge.subscribe, localeBridge.getSnapshot, localeBridge.getSnapshot)
+  const state = useSettings(value => value)
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const change = async (enabled: boolean) => {
+    setSaving(true)
+    setFailed(false)
+    const accepted = await save(enabled).catch(() => false)
+    setFailed(!accepted)
+    setSaving(false)
+  }
+  return <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+    <div style={{ flex: 1 }}>
+      <div>{t('settings.title')}</div>
+      <small>{t('settings.description')}</small>
+      {failed && <div role="alert">{t('settings.error')}</div>}
+    </div>
+    <Switch label={t('settings.title')} checked={state.value?.generationEnabled ?? true}
+      disabled={saving || state.status !== 'ready' || !state.writable} onChange={change} />
+  </div>
+}
+
 export const inject = ['uiConversation', 'slots', 'sessions'] as const
 
 export function apply(ctx: Context): void {
@@ -313,6 +361,22 @@ export function apply(ctx: Context): void {
         localeBridge.resetToFallback()
       }
     }, 'dsh-lens: dictionaries')
+  })
+
+  ctx.inject(['configForms'], scope => {
+    const { configForms } = scope as Context & { configForms: DisplayForms }
+    const settings = configForms.get('dsh-lens')
+    const slot = 'settings.general.group.display.item'
+    scope.effect(() => configForms.whileServed(['dsh-lens'], () =>
+      scope.slots.inject(slot, () => scope.slots.register({
+        name: slot, id: 'dsh-lens', order: 14,
+        inject: () => ({
+          hooks: { settings },
+          save: (enabled: boolean) => settings.set('generationEnabled', enabled),
+          localeBridge,
+        }),
+      }, DisplayPreference)),
+    ))
   })
 
   ctx.uiConversation.events.register({

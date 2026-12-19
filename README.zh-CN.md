@@ -51,6 +51,7 @@ dsh web
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `enabled` | `boolean` | `true` | 启用或禁用插件。 |
+| `generationEnabled` | `boolean` | `true` | 允许生成新的图文回复。在「通用设置 → 显示」中关闭后，不再发起新的 Lens 请求，已有卡片仍可查看。 |
 | `renderer` | `"official-shadow" \| "native-light"` | `"official-shadow"` | 在官方 A2UI Shadow DOM 渲染器与内置轻量渲染器之间切换。 |
 | `fallbackTimeoutMs` | `number` | `120000` | 从界面模型发起请求时计时（毫秒），超时后恢复原文。 |
 | `sidecarProvider` | `string` | — | 可选，覆盖用于 UI Sidecar 生成的 LLM Provider（默认继承当前会话 Provider）。 |

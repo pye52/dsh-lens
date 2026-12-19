@@ -7,6 +7,9 @@ export const SUPPORTED_LOCALES = ['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'
 export type LensLocaleCode = (typeof SUPPORTED_LOCALES)[number]
 
 const zh = {
+  'settings.title': '图文增强',
+  'settings.description': '自动将回复转为卡片、图表等，会额外消耗 Token。关闭不影响历史回复。',
+  'settings.error': '保存失败，请重试。',
   'file.preview': '预览',
   'file.download': '下载',
   'instructions.invalid': '请将 <lens> 和 </lens> 成对使用，不要嵌套。',
@@ -32,6 +35,9 @@ const zh = {
 export type LensLocaleKey = keyof typeof zh
 
 const en = {
+  'settings.title': 'Visual enhancements',
+  'settings.description': 'Automatically converting replies into cards and charts uses extra tokens. Turning this off leaves past replies unchanged.',
+  'settings.error': 'Could not save. Try again.',
   'file.preview': 'Preview',
   'file.download': 'Download',
   'instructions.invalid': 'Use matching <lens> and </lens> tags without nesting.',
@@ -55,6 +61,9 @@ const en = {
 } satisfies Record<LensLocaleKey, string>
 
 const ja = {
+  'settings.title': '回答の自動整形',
+  'settings.description': '回答をカードやグラフに自動変換すると、追加のトークンを消費します。オフにしても過去の回答は変わりません。',
+  'settings.error': '保存できませんでした。もう一度お試しください。',
   'file.preview': 'プレビュー',
   'file.download': 'ダウンロード',
   'instructions.invalid': '上記の <lens> と </lens> は入れ子にせず、対で使ってください。',
@@ -78,6 +87,9 @@ const ja = {
 } satisfies Record<LensLocaleKey, string>
 
 const es = {
+  'settings.title': 'Mejoras visuales',
+  'settings.description': 'Convertir respuestas en tarjetas y gráficos automáticamente consume tokens adicionales. Desactivarlo no afecta a las respuestas anteriores.',
+  'settings.error': 'No se pudo guardar. Inténtalo de nuevo.',
   'file.preview': 'Vista previa',
   'file.download': 'Descargar',
   'instructions.invalid': 'Usa <lens> y </lens> en pares sin anidarlos.',
@@ -101,6 +113,9 @@ const es = {
 } satisfies Record<LensLocaleKey, string>
 
 const fr = {
+  'settings.title': 'Améliorations visuelles',
+  'settings.description': 'La conversion automatique en cartes et graphiques consomme des tokens supplémentaires. La désactivation ne modifie pas les réponses précédentes.',
+  'settings.error': 'Échec de la sauvegarde. Réessayez.',
   'file.preview': 'Aperçu',
   'file.download': 'Télécharger',
   'instructions.invalid': 'Utilisez <lens> et </lens> par paires sans les imbriquer.',
@@ -124,6 +139,9 @@ const fr = {
 } satisfies Record<LensLocaleKey, string>
 
 const de = {
+  'settings.title': 'Visuelle Aufbereitung',
+  'settings.description': 'Die automatische Umwandlung in Karten und Diagramme verbraucht zusätzliche Tokens. Frühere Antworten bleiben beim Ausschalten unverändert.',
+  'settings.error': 'Speichern fehlgeschlagen. Erneut versuchen.',
   'file.preview': 'Vorschau',
   'file.download': 'Herunterladen',
   'instructions.invalid': 'Verwende <lens> und </lens> paarweise und ohne Verschachtelung.',
@@ -147,6 +165,9 @@ const de = {
 } satisfies Record<LensLocaleKey, string>
 
 const ru = {
+  'settings.title': 'Визуальное оформление',
+  'settings.description': 'Автоматическое преобразование ответов в карточки и диаграммы расходует дополнительные токены. Отключение не влияет на прежние ответы.',
+  'settings.error': 'Не удалось сохранить. Повторите попытку.',
   'file.preview': 'Просмотр',
   'file.download': 'Скачать',
   'instructions.invalid': 'Используйте парные теги <lens> и </lens> без вложенности.',
@@ -170,6 +191,9 @@ const ru = {
 } satisfies Record<LensLocaleKey, string>
 
 const pt = {
+  'settings.title': 'Melhorias visuais',
+  'settings.description': 'A conversão automática em cartões e gráficos consome tokens extras. Desativar a opção não altera as respostas anteriores.',
+  'settings.error': 'Falha ao salvar. Tente novamente.',
   'file.preview': 'Prévia',
   'file.download': 'Baixar',
   'instructions.invalid': 'Use <lens> e </lens> em pares, sem aninhamento.',

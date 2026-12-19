@@ -1,4 +1,4 @@
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { LlmRuntime, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -42,6 +42,7 @@ export const inject = ['systemPrompt', 'agents', 'sessions', 'llm'] as const
 
 export const Config = Schema.object({
   renderer: Schema.union(['official-shadow', 'native-light']).default(DEFAULT_LENS_CONFIG.renderer),
+  generationEnabled: Schema.boolean().default(true).volatile(),
   enabled: Schema.boolean().default(DEFAULT_LENS_CONFIG.enabled),
   fallbackTimeoutMs: Schema.number().min(1000).default(DEFAULT_LENS_CONFIG.fallbackTimeoutMs),
   probeMaxChars: Schema.number().min(8).default(DEFAULT_LENS_CONFIG.probeMaxChars),
@@ -173,8 +174,11 @@ function extractSurfaceEventsFromLog(events: readonly SessionEvent[]): LensSurfa
   return result
 }
 
-export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
-  const config: LensConfig = { ...DEFAULT_LENS_CONFIG, ...rawConfig }
+type RuntimeConfig = Partial<LensConfig> & { generationEnabled: Volatile<boolean> }
+
+export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
+  const { generationEnabled, ...options } = rawConfig
+  const config: LensConfig = { ...DEFAULT_LENS_CONFIG, ...options }
   if (!config.enabled) return
 
   const sidecars = new Map<SessionId, LensSidecar>()
@@ -234,7 +238,7 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
   ctx.systemPrompt.section({
     name: 'dsh-lens:awareness',
     order: 9500,
-    text: MAIN_AGENT_LENS_PROMPT,
+    text: () => generationEnabled.get() ? MAIN_AGENT_LENS_PROMPT : '',
     interpolate: false,
   })
 
@@ -372,11 +376,13 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
 
     if (step === 1 && !messages.length) {
       // UI-only updates have no assistant message. Record them at step zero to avoid an empty model request.
-      if (input.instructions) await updateSurface(agent, turn, input.instructions, signal)
+      if (generationEnabled.get() && input.instructions) {
+        await updateSurface(agent, turn, input.instructions, signal)
+      }
       return { ...decision, messages: [] }
     }
 
-    if (input.instructions) {
+    if (generationEnabled.get() && input.instructions) {
       const current = instructions.get(session.id)
       instructions.set(session.id, current ? current + '\n' + input.instructions : input.instructions)
     }
@@ -387,6 +393,7 @@ export function apply(ctx: Context, rawConfig: Partial<LensConfig> = {}): void {
     const { session } = agent
     if (session.header.origin === 'subagent') return
     if (frame.type === 'start') {
+      if (!generationEnabled.get()) return
       beginAttempt(session, frame.turn, frame.step, String(frame.attemptId))
       return
     }
