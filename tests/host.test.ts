@@ -117,7 +117,7 @@ function replay(events: readonly SessionEvent[]) {
   return replayChat(events).timeline.turns
 }
 
-describe.runIf(DEBUG)('Sidecar diagnostics', () => {
+describe('Sidecar diagnostics', () => {
   it('summarizes partial output at abort without logging content', async () => {
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })
@@ -150,6 +150,17 @@ describe.runIf(DEBUG)('Sidecar diagnostics', () => {
     expect(entries[0]).toContain('result=error finish=error code=RATE_LIMIT status=429')
     expect(entries[0]).not.toContain('private')
   })
+})
+
+it('distinguishes truncated output from malformed JSON', () => {
+  const ctx = new Context()
+  onTestFinished(async () => { await ctx.fiber.dispose() })
+  const controller = new AbortController()
+  const trace = startDiagnostics(ctx.logger, controller.signal, 'mock', 'test', 1, 0)
+  trace.jsonLine(false)
+  trace.record({ type: 'finish', reason: { kind: 'max-tokens' } })
+  expect(trace.emptyReason()).toBe('sidecar_output_truncated')
+  controller.abort('disposed')
 })
 
 describe('新版宿主集成', () => {
@@ -387,14 +398,10 @@ describe('新版宿主集成', () => {
     await vi.waitFor(() => {
       expect(records().at(-1)?.data).toMatchObject({ phase: 'fallback', reason: 'sidecar_timeout_1000ms' })
     }, { timeout: 3000 })
-    if (DEBUG) {
-      expect(entries).toHaveLength(1)
-      expect(entries[0]).toContain('result=sidecar_timeout_1000ms')
-      expect(entries[0]).toMatch(/first=\d+ reasoning=- text=- meta=- surface=-/)
-      expect(entries[0]).toContain('reasoningChars=0 textChars=0')
-    } else {
-      expect(entries).toEqual([])
-    }
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toContain('result=sidecar_timeout_1000ms')
+    expect(entries[0]).toMatch(/first=\d+ reasoning=- text=- meta=- surface=-/)
+    expect(entries[0]).toContain('reasoningChars=0 textChars=0')
     const events = await agent.session.readEvents()
     const turnEnd = events.findIndex(event => event.type === 'turn/end')
     const before = replay(events.slice(0, turnEnd + 1)).get(1)
@@ -505,6 +512,23 @@ describe('无界面标记的结构化回复', () => {
     await send('重新描述建议')
     expect(adapter.requests).toHaveLength(4)
     expect(records().every(record => record.data.turn === 1)).toBe(true)
+  })
+
+  it.each([
+    ['', 'sidecar_no_text'],
+    ['private malformed output', 'sidecar_invalid_json'],
+    [lines(create), 'sidecar_missing_meta'],
+    [lines(meta), 'sidecar_missing_surface'],
+    [lines(meta) + '\n{', 'sidecar_invalid_json'],
+  ])('classifies unusable output without logging its contents (%s)', async (output, reason) => {
+    const { ctx, records, send } = await createSession([table, output])
+    const entries = collectDiagnostics(ctx)
+    await send('不要读取页面源码，请汇总结果')
+    await vi.waitFor(() => expect(records().at(-1)?.data.reason).toBe(reason))
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toContain('result=' + reason)
+    expect(entries[0]).toContain('surfaceMessages=0')
+    expect(entries[0]).not.toMatch(/private|页面源码|createSurface/)
   })
 
   it('distinguishes source access restrictions from literal code deliverables', () => {

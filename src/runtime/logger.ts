@@ -4,7 +4,8 @@ import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 export const DEBUG = false
 
 const outcomes = new Set([
-  'sidecar_declined_render', 'sidecar_empty_output', 'multiple_surfaces',
+  'sidecar_declined_render', 'sidecar_no_text', 'sidecar_invalid_json', 'sidecar_missing_meta',
+  'sidecar_missing_surface', 'sidecar_output_truncated', 'multiple_surfaces',
   'superseded', 'disposed', 'invalid_surface_components', 'unknown_surface',
   'missing_surface_root', 'update_only',
 ])
@@ -17,8 +18,6 @@ export function startDiagnostics(
   turn: number,
   step: number,
 ) {
-  if (!DEBUG) return
-
   const start = Date.now()
   let first: number | undefined
   let reasoning: number | undefined
@@ -29,8 +28,13 @@ export function startDiagnostics(
   let reasoningChars = 0
   let textChars = 0
   let finish = '-'
+  let invalidJsonLines = 0
+  let jsonLines = 0
+  let surfaceMessages = 0
 
   function report(result: string) {
+    if (!DEBUG && (result === 'settled' || result === 'sidecar_declined_render' ||
+        result === 'disposed' || result === 'superseded')) return
     const elapsed = Date.now() - start
     const route = [provider, model].map(id => /^[\w./:-]{1,96}$/.test(id) ? id : '-').join('/')
     const message = [
@@ -38,6 +42,7 @@ export function startDiagnostics(
       `start=${new Date(start).toISOString()} ms=${elapsed}`,
       `first=${first ?? '-'} reasoning=${reasoning ?? '-'} text=${text ?? '-'}`,
       `meta=${meta ?? '-'} surface=${surface ?? '-'} last=${last ?? '-'}`,
+      `invalidJsonLines=${invalidJsonLines} jsonLines=${jsonLines} surfaceMessages=${surfaceMessages}`,
       `reasoningChars=${reasoningChars} textChars=${textChars}`,
     ].join(' ')
     if (result === 'settled') logger.info(message)
@@ -73,9 +78,23 @@ export function startDiagnostics(
         }
       }
     },
+    jsonLine(valid: boolean) {
+      if (valid) jsonLines++
+      else invalidJsonLines++
+    },
+    emptyReason() {
+      if (finish === 'max-tokens') return 'sidecar_output_truncated'
+      if (!textChars) return 'sidecar_no_text'
+      if (invalidJsonLines && (!jsonLines || meta !== undefined)) return 'sidecar_invalid_json'
+      if (meta === undefined) return 'sidecar_missing_meta'
+      return 'sidecar_missing_surface'
+    },
     parsed(kind: 'meta' | 'a2ui') {
       if (kind === 'meta') meta ??= Date.now() - start
-      else surface ??= Date.now() - start
+      else {
+        surface ??= Date.now() - start
+        surfaceMessages++
+      }
     },
     failed(error: unknown) {
       if (signal.aborted || !(error instanceof Error)) return

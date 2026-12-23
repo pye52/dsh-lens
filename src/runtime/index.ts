@@ -474,7 +474,7 @@ async function runSidecarPipeline(params: {
     })) {
       if (gate.signal.aborted) return
 
-      diagnostics?.parsed(chunk.kind)
+      diagnostics.parsed(chunk.kind)
       if (chunk.kind === 'meta') {
         if (!chunk.meta.shouldRender) {
           gate.triggerFallback('sidecar_declined_render')
@@ -507,7 +507,7 @@ async function runSidecarPipeline(params: {
 
     if (gate.signal.aborted) return
     if (!surfaceId) {
-      gate.triggerFallback('sidecar_empty_output')
+      gate.triggerFallback(diagnostics.emptyReason())
       return
     }
 
@@ -525,9 +525,9 @@ async function runSidecarPipeline(params: {
     })
     appendRecord(session, LENS_EVENT_TYPES.status, { ...location, phase: 'settled' })
     gate.markSettled()
-    diagnostics?.settled()
+    diagnostics.settled()
   } catch (err) {
-    diagnostics?.failed(err)
+    diagnostics.failed(err)
     gate.triggerFallback(!lensInstructions && err instanceof Error ? err.message : 'sidecar_error')
   }
 }

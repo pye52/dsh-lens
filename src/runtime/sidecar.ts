@@ -103,7 +103,8 @@ export class LensSidecar {
       if (!line || line.startsWith('```')) return {}
 
       const parsed = safeParseJson(line)
-      if (!parsed) return {}
+      input.diagnostics?.jsonLine(parsed !== undefined)
+      if (parsed === undefined) return {}
 
       if (!gotMeta) {
         const meta = validateSidecarMeta(parsed)
@@ -194,7 +195,7 @@ function safeParseJson(line: string): unknown {
   try {
     return JSON.parse(line)
   } catch {
-    return null
+    return undefined
   }
 }
 
