@@ -7,6 +7,7 @@ import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { lensSurfaceDefinition, lensTurnDefinition } from '../src/client/records.js'
 import * as lens from '../src/runtime/index.js'
+import { requestsLiteralOutput } from '../src/runtime/structured.js'
 import { DEBUG, startDiagnostics } from '../src/runtime/logger.js'
 import { MAIN_AGENT_LENS_PROMPT } from '../src/runtime/prompts.js'
 import { LENS_EVENT_TYPES, MVP_CATALOG_ID } from '../src/shared/types.js'
@@ -504,6 +505,13 @@ describe('无界面标记的结构化回复', () => {
     await send('重新描述建议')
     expect(adapter.requests).toHaveLength(4)
     expect(records().every(record => record.data.turn === 1)).toBe(true)
+  })
+
+  it('distinguishes source access restrictions from literal code deliverables', () => {
+    expect(requestsLiteralOutput('不要读取页面源码')).toBe(false)
+    expect(requestsLiteralOutput('请给出完整的源代码')).toBe(true)
+    expect(requestsLiteralOutput('Do not read page source code')).toBe(false)
+    expect(requestsLiteralOutput('Return the full source code')).toBe(true)
   })
 
   it('跳过纯文本、源码要求和代码围栏中的示例表格', async () => {

@@ -11,9 +11,11 @@ export function presentedImageTurn({ type, data }: { type: string; data: unknown
 }
 
 export function requestsLiteralOutput(query: string): boolean {
-  if (/纯文[本字]|原样输出|源码|源代码|代码块|(?:仅|只)(?:返回|输出)代码/.test(query)) return true
+  if (/纯文[本字]|原样输出|代码块|(?:仅|只)(?:返回|输出)代码/.test(query)) return true
+  if (/(?:输出|返回|提供|给出|展示|贴出)(?:完整|原始|页面|项目|的|\s)*(?:源码|源代码)/.test(query)) return true
   if (/不要(?:生成|使用)?\s*(?:卡片|界面|A2UI|UI)/i.test(query)) return true
-  if (/\b(?:plain text|source code|raw markdown|no ui|code only)\b/i.test(query)) return true
+  if (/\b(?:plain text|raw markdown|no ui|code only|source code only)\b/i.test(query)) return true
+  if (/\b(?:return|output|provide|show|give)\s+(?:(?:me|the|full|raw|original|only)\s+)*source code\b/i.test(query)) return true
   return /(?:只|仅|原始|纯)\s*(?:输出|返回|提供|使用)?\s*(?:markdown|json|csv|xml|html|yaml)\b/i.test(query)
 }
 

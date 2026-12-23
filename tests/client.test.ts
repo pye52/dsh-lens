@@ -1,12 +1,42 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { LensCardSection } from '../src/client/mount.js'
 import { LensTabs, LensText } from '../src/client/catalog.js'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { displayBlocks } from '../src/client/blocks.js'
 import { buildOfficialMessage, mountSurface } from '../src/client/official-adapter.js'
 import { applyA2UIMessage, createEmptySurfaceState, SurfaceStore } from '../src/shared/reducer.js'
 import { BASIC_CATALOG_ID, DATA_CATALOG_ID } from '../src/shared/types.js'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Switch: () => null,
+  useMarkdownDelegate: () => undefined,
+}))
+
+it('keeps the original answer visible once while the sidecar runs', () => {
+  const html = renderToStaticMarkup(createElement(LensCardSection, {
+    lens: { turn: 1, step: 1, phase: 'streaming', hint: 'table' },
+    originalText: 'Original answer',
+    renderOriginal: hidden => hidden ? null : 'Original answer',
+    onFollowup() {},
+  }))
+  expect(html.match(/Original answer/g)).toHaveLength(1)
+  expect(html).not.toContain('<button')
+})
+
+it('collapses the original only after the view settles', () => {
+  const override = { turn: 1, step: 1, mode: 'collapse' as const, leadText: 'Summary', originalCharCount: 15 }
+  const html = renderToStaticMarkup(createElement(LensCardSection, {
+    lens: { turn: 1, step: 1, phase: 'settled', override },
+    originalText: 'Original answer',
+    renderOriginal: hidden => hidden ? null : 'Original answer',
+    onFollowup() {},
+  }))
+  expect(html).not.toContain('Original answer')
+  expect(html).toContain('Summary')
+  expect(html).toContain('<button')
+})
 
 it('正文保留列表换行和空行，允许长文件名折行', () => {
   const text = '1. 天气预报\n2. 降雨概率\n\n完整报告'

@@ -160,14 +160,14 @@ export function LensCardSection({
   const [showOriginal, setShowOriginal] = useState(false)
   const store = useMemo(() => new SurfaceStore(surface), [surface])
   const waiting = lens.phase === 'streaming'
-  const collapsed = waiting || lens.override?.mode === 'collapse'
+  const collapsed = !waiting && lens.override?.mode === 'collapse'
   const count = lens.override?.originalCharCount ?? originalText.length
   const hideText = collapsed && !showOriginal
   return (
     <LensErrorBoundary fallback={renderOriginal(false)}>
-      {renderOriginal(hideText, !showOriginal)}
+      {renderOriginal(hideText, !waiting && !showOriginal)}
       <div className="dsh-lens-node" style={{ display: 'grid', gap: 8, margin: '6px 0' }}>
-        {(lens.override || (waiting && originalText)) && (
+        {!waiting && lens.override && (
           <div
             style={{
               display: 'flex',
