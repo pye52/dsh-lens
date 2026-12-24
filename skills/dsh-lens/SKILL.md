@@ -26,7 +26,7 @@ Render when the user can compare, understand, calculate or act faster. Decline g
 | Distinct views | Tabs |
 | Saved outputs | ImageGallery or File using exact paths |
 
-Use flat nodes. Column and Row take children as IDs. Card takes one child ID. Text takes text and optional variant (body or caption). Give Tabs entries a title and child ID.
+Use flat nodes. Column and Row take children as IDs. Card takes one child ID. Text takes text and optional variant (`h2`, `h3`, `body`, or `caption` — use `variant: "h2"` for the primary surface title, `h3` for section headings, `body` for prose, and `caption` for silver-gray secondary info). Give Tabs entries a title and child ID.
 
 ## 4. Data
 Preserve row identities, missing values, units, periods, precision and source labels. Keep estimates and examples labeled. Never add rates, infer weights or turn missing values into zero. Keep the essential values available in text if the target client cannot express the requested view.

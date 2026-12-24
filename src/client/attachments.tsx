@@ -3,6 +3,7 @@ import type { MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives
 import { fileReferences, type FileReference } from '../shared/schema.js'
 import type { ComponentRenderProps } from './catalog.js'
 import { useLensT } from './locale.js'
+import { cssVar } from './theme.js'
 import { typography } from './typography.js'
 
 interface Attachment {
@@ -33,11 +34,11 @@ export function workspaceAttachment(
   return { url: resolve?.(path), open: () => openFile(path) }
 }
 
-const border = '1px solid var(--dsw-alias-border-l2, #e5e7eb)'
-const muted = 'var(--dsw-alias-label-secondary, #6b7280)'
-const accent = 'var(--dsw-alias-state-business-primary, #2563eb)'
+const border = `1px solid ${cssVar.border}`
+const muted = cssVar.muted
+const accent = cssVar.accent
 const tile: React.CSSProperties = {
-  minWidth: 0, border, borderRadius: 8, background: 'transparent', color: 'inherit',
+  minWidth: 0, border, borderRadius: 10, background: 'transparent', color: 'inherit',
   textAlign: 'left', fontFamily: 'inherit', overflowWrap: 'anywhere', overflow: 'hidden',
 }
 
@@ -60,13 +61,13 @@ function FileRow({ item, file }: { item: FileReference; file: Attachment }) {
         )}
       </div>
       {file.open && (
-        <button type="button" onClick={file.open} style={{
+        <button className="lens-btn lens-btn-ghost" type="button" onClick={file.open} style={{
           ...typography.tab, fontFamily: 'inherit', color: accent, background: 'none',
-          padding: 0, border: 0, cursor: 'pointer',
+          padding: '2px 6px', borderRadius: 6, border: 0, cursor: 'pointer',
         }}>{t('file.preview')}</button>
       )}
       {download && (
-        <a style={{ ...typography.tab, color: accent }} href={file.url} download={name}>
+        <a className="lens-btn" style={{ ...typography.tab, color: accent }} href={file.url} download={name}>
           {t('file.download')}
         </a>
       )}
@@ -95,6 +96,7 @@ function GalleryItem({ item }: { item: FileReference }) {
   if (!file.url || failed === file.url) return <FileRow item={item} file={file} />
   return (
     <button
+      className="lens-card-interactive"
       type="button" title={item.path} onClick={file.open}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
       style={{

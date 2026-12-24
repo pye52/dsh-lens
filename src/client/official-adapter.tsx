@@ -8,7 +8,8 @@ import {
   type ReactCatalogComponent,
 } from '@a2ui/react'
 import { Catalog, MessageProcessor, type DataModel, type SurfaceModel } from '@a2ui/web_core'
-import { basicCatalog, injectBasicCatalogStyles } from '@a2ui/web_core/catalogs/basic/v1'
+import { basicCatalog, DateTimeInputApi, injectBasicCatalogStyles } from '@a2ui/web_core/catalogs/basic/v1'
+import { DynamicValueSchema } from '@a2ui/web_core/v1_0'
 import { z } from 'zod'
 import { DATA_CATALOG_ID, type A2UIComponentNode, type LensThemePresetName } from '../shared/types.js'
 import { collectHiddenPaths, evaluateDynamicBoolean, LENS_CUSTOM_FUNCTIONS } from '../shared/functions.js'
@@ -18,10 +19,19 @@ import { type FormSource } from './catalog.js'
 import { buildOfficialMessage } from '../shared/official.js'
 export { buildOfficialMessage } from '../shared/official.js'
 import type { SurfaceState } from '../shared/reducer.js'
-import { buildOfficialThemeCss, cssVar, isSignedDeltaString, splitNumberUnit, toneColors } from './theme.js'
+import {
+  buildOfficialThemeCss,
+  cssVar,
+  formatStatNumber,
+  isSignedDeltaString,
+  splitNumberUnit,
+  toneColors,
+} from './theme.js'
 import { RichMarkdownText } from './richtext.js'
 import { getSurfaceDraft, updateSurfaceDraft } from './draft-store.js'
 import { Sparkline } from './data-components.js'
+import { LensDateTimeControl } from './date-picker.js'
+import { LENS_OFFICIAL_BASIC_COMPONENTS } from './official-components.js'
 
 export interface OfficialProps {
   state: SurfaceState
@@ -33,8 +43,47 @@ export interface OfficialProps {
   accentColor?: string
 }
 
+const lensDateTimeInput = createComponentImplementation(
+  DateTimeInputApi,
+  function LensOfficialDateTimeInput({ props, accessibilityRef, validationErrorsRef }) {
+    const enableTime = Boolean(props.enableTime)
+    const enableDate = props.enableDate === true || !enableTime
+    const rawValue = typeof props.value === 'string' ? props.value : props.value ? String(props.value) : ''
+    const label = typeof props.label === 'string' ? props.label : undefined
+    const min = typeof props.min === 'string' ? props.min : undefined
+    const max = typeof props.max === 'string' ? props.max : undefined
+    const errors = (props as { validationErrors?: readonly string[] }).validationErrors
+    const isValid = (props as { isValid?: boolean }).isValid
+    return (
+      <LensDateTimeControl
+        value={rawValue}
+        onChange={next => props.setValue?.(next)}
+        label={label}
+        enableDate={enableDate}
+        enableTime={enableTime}
+        min={min}
+        max={max}
+        invalid={isValid === false}
+        validationErrors={errors}
+        accessibilityRef={accessibilityRef}
+        validationErrorsRef={validationErrorsRef}
+      />
+    )
+  },
+)
+
+const OVERRIDDEN_BASIC_NAMES = new Set([
+  'DateTimeInput',
+  ...LENS_OFFICIAL_BASIC_COMPONENTS.map(comp => comp.name),
+])
+
 export function createLensBasicCatalog() {
   return basicCatalog.copyWith({
+    components: [
+      ...[...basicCatalog.components.values()].filter(comp => !OVERRIDDEN_BASIC_NAMES.has(comp.name)),
+      lensDateTimeInput,
+      ...LENS_OFFICIAL_BASIC_COMPONENTS,
+    ],
     functions: [
       ...[...basicCatalog.functions.values()].filter(fn => fn.name !== 'openUrl'),
       ...LENS_CUSTOM_FUNCTIONS,
@@ -70,12 +119,18 @@ const ReactiveStatView: React.FC<{
   tone?: string
 }> = ({ label, value, delta, spark, size, tone }) => {
   const isHero = size === 'hero'
-  const displayVal = value === null || value === undefined ? '—' : value
-  const parts = splitNumberUnit(typeof displayVal === 'number' ? displayVal : String(displayVal))
-  const deltaStr = delta !== undefined && delta !== null ? String(delta) : undefined
+  const labelStr = typeof label === 'string' || typeof label === 'number' ? String(label) : ''
+  const displayVal =
+    typeof value === 'number'
+      ? formatStatNumber(value)
+      : typeof value === 'string'
+        ? value
+        : '—'
+  const parts = splitNumberUnit(displayVal)
+  const deltaStr = typeof delta === 'string' || typeof delta === 'number' ? String(delta) : undefined
   const signedDelta = isSignedDeltaString(deltaStr)
   const deltaColor =
-    signedDelta === 'pos' ? cssVar.badgeSuccessText : signedDelta === 'neg' ? cssVar.badgeDangerText : cssVar.accent
+    signedDelta === 'pos' ? cssVar.badgeSuccessText : signedDelta === 'neg' ? cssVar.badgeDangerText : cssVar.muted
   const numberColor = tone && tone !== 'neutral' ? toneColors(tone).text : cssVar.text
   const sparkColor =
     tone === 'success' || signedDelta === 'pos'
@@ -90,17 +145,18 @@ const ReactiveStatView: React.FC<{
       style={{
         background: cssVar.bg,
         border: `1px solid ${cssVar.border}`,
-        borderRadius: 10,
-        padding: isHero ? '14px 18px' : '12px 14px',
+        borderRadius: 12,
+        padding: isHero ? '16px 18px' : '14px 16px',
         minWidth: 0,
+        width: '100%',
+        boxSizing: 'border-box',
         overflowWrap: 'anywhere',
-        flex: '1 1 140px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 3,
+        gap: 5,
       }}
     >
-      <div style={{ fontSize: 12, color: cssVar.muted }}>{String(label ?? '')}</div>
+      <div style={{ fontSize: 12.5, lineHeight: 1.4, color: cssVar.muted }}>{labelStr}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div
           style={{
@@ -163,9 +219,9 @@ function dataCatalog(
       name: 'Stat',
       schema: z.object({
         sourceId: z.string(),
-        label: z.any().optional(),
-        value: z.any().optional(),
-        delta: z.any().optional(),
+        label: DynamicValueSchema.optional(),
+        value: DynamicValueSchema.optional(),
+        delta: DynamicValueSchema.optional(),
         spark: z.array(z.number()).optional(),
         size: z.string().optional(),
         tone: z.string().optional(),
@@ -207,12 +263,12 @@ function dataCatalog(
       }),
     },
     ({ props }) => (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         {props.title && (
           <div
             style={{
-              ...(props.nested ? typography.subtitle : typography.title),
-              color: 'var(--a2ui-color-on-surface)',
+              ...(props.nested ? typography.h3 : typography.h2),
+              color: cssVar.text,
             }}
           >
             {props.title}
@@ -222,7 +278,7 @@ function dataCatalog(
           <div
             style={{
               ...typography.caption,
-              color: 'var(--a2ui-text-caption-color, #6b7280)',
+              color: cssVar.muted,
             }}
           >
             {props.subtitle}
@@ -261,7 +317,7 @@ function adaptComponentsForOfficial(
   components: Record<string, unknown>[],
   state: SurfaceState,
 ): Record<string, unknown>[] {
-  return components.flatMap(node => {
+  const adaptedList = components.flatMap(node => {
     const sourceId = node.id
     const srcNode = typeof sourceId === 'string' ? state.components.get(sourceId) : undefined
     const component = srcNode?.component
@@ -303,6 +359,52 @@ function adaptComponentsForOfficial(
     }
     return [adapted]
   })
+
+  // Auto-group consecutive runs of 2-4 Stat children inside any Column into a responsive Row grid
+  const statIds = new Set<string>()
+  for (const node of adaptedList) {
+    if (node.component === 'Stat' && typeof node.id === 'string') statIds.add(node.id)
+  }
+  for (const node of state.components.values()) {
+    if (node.component === 'Stat' && typeof node.id === 'string') statIds.add(node.id)
+  }
+
+  const syntheticRows: Record<string, unknown>[] = []
+  const result = adaptedList.map(node => {
+    if (node.component !== 'Column' || !Array.isArray(node.children)) return node
+    const children = node.children as string[]
+    let changed = false
+    const nextChildren: string[] = []
+    let runIdx = 0
+    let i = 0
+    while (i < children.length) {
+      if (typeof children[i] === 'string' && statIds.has(children[i])) {
+        let j = i
+        while (j < children.length && typeof children[j] === 'string' && statIds.has(children[j])) j++
+        const runLen = j - i
+        if (runLen >= 2 && runLen <= 4) {
+          const rowId = `${String(node.id)}__stat_row_${runIdx++}`
+          syntheticRows.push({
+            id: rowId,
+            component: 'Row',
+            children: children.slice(i, j),
+          })
+          nextChildren.push(rowId)
+          changed = true
+          i = j
+          continue
+        }
+        nextChildren.push(...children.slice(i, j))
+        i = j
+        continue
+      }
+      nextChildren.push(children[i])
+      i++
+    }
+    return changed ? { ...node, children: nextChildren } : node
+  })
+
+  return syntheticRows.length ? [...result, ...syntheticRows] : result
 }
 
 export function mountSurface({ state, onSubmit, renderExtension, defaultButtonLabel }: OfficialProps) {

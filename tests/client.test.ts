@@ -1,9 +1,16 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { LensCardSection } from '../src/client/mount.js'
-import { LensButton, LensStat, LensTable, LensTabs, LensText } from '../src/client/catalog.js'
+import { LensButton, LensDateTimeInput, LensSlider, LensStat, LensTable, LensTabs, LensText } from '../src/client/catalog.js'
+import {
+  buildCalendarCells,
+  formatDisplayDate,
+  isDateDisabled,
+  normalizeDateTimePart,
+  parseIsoDate,
+} from '../src/client/date-picker.js'
 import { LensCallout, LensKeyValue, LensProgress, LensQuiz, LensSteps } from '../src/client/data-components.js'
-import { InlineRichText } from '../src/client/richtext.js'
+import { InlineRichText, RichMarkdownText } from '../src/client/richtext.js'
 import { LensSkeleton } from '../src/client/skeleton.js'
 import { LensActionCapsule, LensSurface } from '../src/client/surface.js'
 import { submissionErrors } from '../src/client/validation.js'
@@ -12,6 +19,8 @@ import {
   buildOfficialThemeCss,
   buildThemeVariables,
   csvEscapeCell,
+  formatStatNumber,
+  LENS_INTERACTION_CSS,
   LENS_THEME_PRESETS,
   parseNumericValue,
   splitNumberUnit,
@@ -19,7 +28,7 @@ import {
 import { describe, expect, it, vi } from 'vitest'
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { displayBlocks } from '../src/client/blocks.js'
-import { buildOfficialMessage, mountSurface } from '../src/client/official-adapter.js'
+import { buildOfficialMessage, createLensBasicCatalog, mountSurface } from '../src/client/official-adapter.js'
 import { applyA2UIMessage, createEmptySurfaceState, SurfaceStore } from '../src/shared/reducer.js'
 import { BASIC_CATALOG_ID, DATA_CATALOG_ID } from '../src/shared/types.js'
 
@@ -361,6 +370,41 @@ describe('theme, richtext, skeleton & upgraded components', () => {
     expect(tableHtml).toContain('2,000')
     expect(tableHtml).toContain('+5%')
     expect(tableHtml).toContain('width:90%')
+    expect(tableHtml).toContain('class="lens-table-th"')
+    expect(tableHtml).toContain('class="lens-table-row"')
+    expect(tableHtml).toContain('var(--lens-well')
+    expect(tableHtml).toContain('width:0;min-width:100%;overflow-x:auto')
+
+    const formattedTableHtml = renderToStaticMarkup(createElement(LensTable, {
+      node: {
+        id: 't_fmt',
+        component: 'Table',
+        columns: [
+          { key: 'svc', label: '服务' },
+          { key: 'qps', label: 'QPS', type: 'num' },
+        ],
+        rows: [{ svc: 'user-service', qps: 1240 }],
+      },
+      store: new SurfaceStore('s-fmt'),
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(formattedTableHtml).toContain('1,240')
+
+    const emptyTableHtml = renderToStaticMarkup(createElement(LensTable, {
+      node: {
+        id: 't_empty',
+        component: 'Table',
+        columns: [{ key: 'svc', label: '服务' }],
+        rows: [],
+      },
+      store: new SurfaceStore('s-empty'),
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(emptyTableHtml).toMatch(/无匹配结果|No matching rows/)
 
     const calloutHtml = renderToStaticMarkup(createElement(LensCallout, { title: 'Note', content: '**ok**', tone: 'warn' }))
     expect(calloutHtml).toContain('<strong>ok</strong>')
@@ -480,5 +524,253 @@ describe('theme, richtext, skeleton & upgraded components', () => {
     }))
     expect(cardHtml).toContain('--lens-primary:')
     expect(cardHtml).not.toContain('--dsw-alias-')
+  })
+
+  it('evaluates nested calc+formatCurrency in LensStat without [object Object] or vertical flex stretch', () => {
+    const state = createEmptySurfaceState('stat-calc')
+    applyA2UIMessage(state, {
+      createSurface: {
+        surfaceId: 'stat-calc',
+        catalogId: BASIC_CATALOG_ID,
+        dataModel: { price: 135, qty: 24 },
+        components: [{ id: 'root', component: 'Text', text: 'ok' }],
+      },
+    })
+    const statHtml = renderToStaticMarkup(createElement(LensStat, {
+      node: {
+        id: 'total',
+        component: 'Stat',
+        label: '原价总额',
+        value: {
+          '@call': 'formatCurrency',
+          args: {
+            currency: 'USD',
+            decimals: 0,
+            value: { '@call': 'calc', args: { expr: 'price*qty', price: { '@path': '/price' }, qty: { '@path': '/qty' } } },
+          },
+        },
+      },
+      store: new SurfaceStore(state),
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(statHtml).toContain('3,240')
+    expect(statHtml).not.toContain('[object Object]')
+    expect(statHtml).not.toContain('flex:1 1 140px')
+
+    expect(formatStatNumber(972.0000000000001)).toBe('972')
+    expect(formatStatNumber(11664.000000000002)).toBe('11,664')
+    expect(formatStatNumber(100 / 3)).toBe('33.33')
+    expect(formatStatNumber(0.0025)).toBe('0.0025')
+
+    const rawCalcHtml = renderToStaticMarkup(createElement(LensStat, {
+      node: {
+        id: 'annual',
+        component: 'Stat',
+        label: '年度总价',
+        value: { '@call': 'calc', args: { expr: '120*10*(1-19/100)*12' } },
+      },
+      store: new SurfaceStore(state),
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(rawCalcHtml).toContain('11,664')
+    expect(rawCalcHtml).not.toContain('000000000002')
+  })
+
+  it('renders block-level headings in RichMarkdownText and maps concrete slider thumb colors', () => {
+    const headingHtml = renderToStaticMarkup(
+      createElement(RichMarkdownText, { markdown: '# 估算器\n## 结果' }),
+    )
+    expect(headingHtml).toContain('估算器')
+    expect(headingHtml).toContain('结果')
+    expect(headingHtml).not.toContain('# 估算器')
+    expect(headingHtml).not.toContain('## 结果')
+
+    const css = buildOfficialThemeCss('oxide')
+    expect(css).toContain('--a2ui-slider-thumb-color: #ff6b35;')
+    expect(css).toContain('--a2ui-slider-track-color: transparent;')
+    expect(css).toContain('.lens a2ui-basic-row:has([data-lens-stat])')
+  })
+
+  it('enforces H2/H3/caption hierarchy, silver-gray unsigned stat deltas, step connectors, and interaction CSS', () => {
+    const store = new SurfaceStore()
+    const h2Html = renderToStaticMarkup(createElement(LensText, {
+      node: { id: 'h', component: 'Text', variant: 'h2', text: 'Q4 发布检查' },
+      store,
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(h2Html).toContain('font-size:18px')
+    expect(h2Html).toContain('font-weight:600')
+
+    const h3Html = renderToStaticMarkup(createElement(LensText, {
+      node: { id: 'sub', component: 'Text', variant: 'h3', text: '进度概览' },
+      store,
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(h3Html).toContain('font-size:14.5px')
+
+    const captionHtml = renderToStaticMarkup(createElement(LensText, {
+      node: { id: 'cap', component: 'Text', variant: 'caption', text: '次要说明' },
+      store,
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(captionHtml).toContain('var(--lens-muted')
+    expect(captionHtml).toContain('font-style:normal')
+
+    const unsignedStat = renderToStaticMarkup(createElement(LensStat, {
+      node: { id: 's_u', component: 'Stat', label: '发布完成率', value: '85%', delta: '剩余 15% 未完成' },
+      store,
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(unsignedStat).toContain('color:var(--lens-muted')
+
+    const stepsHtml = renderToStaticMarkup(createElement(LensSteps, {
+      items: [
+        { label: '构建与打包', status: 'done' },
+        { label: '预发验证', status: 'current' },
+        { label: '灰度发布', status: 'todo' },
+      ],
+    }))
+    expect(stepsHtml).toContain('border-radius:12px')
+    expect(stepsHtml).toContain('data-lens-step-connector="true"')
+    expect(stepsHtml).toContain('lens-step-current-badge')
+    expect(stepsHtml).toContain('lens-step-row')
+    expect(stepsHtml).toMatch(/已完成|Done/)
+    expect(stepsHtml).toMatch(/进行中|In progress/)
+    expect(stepsHtml).toMatch(/待开始|Pending/)
+
+    const calloutHtml = renderToStaticMarkup(createElement(LensCallout, {
+      title: '负载测试风险提醒',
+      content: '第一段说明\n\n第二段说明',
+      tone: 'warn',
+    }))
+    expect(calloutHtml.match(/<div><span/g)?.length).toBeGreaterThanOrEqual(2)
+
+    const css = buildOfficialThemeCss('oxide')
+    expect(LENS_INTERACTION_CSS).toContain(':hover')
+    expect(LENS_INTERACTION_CSS).toContain(':active')
+    expect(LENS_INTERACTION_CSS).toContain('scale(0.9')
+    expect(LENS_INTERACTION_CSS).toContain('lens-fade-in')
+    expect(LENS_INTERACTION_CSS).toContain('lens-modal-in')
+    expect(LENS_INTERACTION_CSS).toContain('prefers-reduced-motion: reduce')
+    expect(LENS_INTERACTION_CSS).toContain('.lens-range')
+    expect(LENS_INTERACTION_CSS).toContain('.lens-checkbox-box')
+    expect(LENS_INTERACTION_CSS).toContain('lens-check-pop')
+    expect(css).toContain('--a2ui-line-height-body: 1.72;')
+  })
+
+  it('overrides official basic components with unified React views and auto-grids consecutive Stat cards', () => {
+    const catalog = createLensBasicCatalog()
+    for (const name of ['Text', 'Slider', 'Button', 'TextField', 'CheckBox', 'ChoicePicker', 'Tabs', 'Modal', 'DateTimeInput']) {
+      const comp = catalog.components.get(name)
+      expect(comp, `missing ${name}`).toBeDefined()
+      expect(typeof (comp as { view?: unknown }).view, `${name} should use React view`).toBe('function')
+    }
+
+    const sliderHtml = renderToStaticMarkup(createElement(LensSlider, {
+      node: { id: 'sl', component: 'Slider', label: '席位数', min: 0, max: 100, value: { '@path': '/seats' } },
+      store: new SurfaceStore(createEmptySurfaceState('sl-s')),
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(sliderHtml).toContain('class="lens-range"')
+    expect(sliderHtml).toContain('--lens-slider-pct:')
+
+    const state = createEmptySurfaceState('auto-stat-grid')
+    applyA2UIMessage(state, {
+      createSurface: {
+        surfaceId: 'auto-stat-grid',
+        catalogId: BASIC_CATALOG_ID,
+        dataModel: {},
+        components: [
+          { id: 'root', component: 'Column', children: ['title', 's1', 's2', 's3', 's4', 'note'] },
+          { id: 'title', component: 'Text', variant: 'h2', text: '估算结果' },
+          { id: 's1', component: 'Stat', '@catalogId': DATA_CATALOG_ID, label: 'A', value: '1' },
+          { id: 's2', component: 'Stat', '@catalogId': DATA_CATALOG_ID, label: 'B', value: '2' },
+          { id: 's3', component: 'Stat', '@catalogId': DATA_CATALOG_ID, label: 'C', value: '3' },
+          { id: 's4', component: 'Stat', '@catalogId': DATA_CATALOG_ID, label: 'D', value: '4' },
+          { id: 'note', component: 'Text', variant: 'caption', text: '说明文字' },
+        ],
+      },
+    })
+    state.final = true
+    const mounted = mountSurface({ state, renderExtension: () => null, fallback: null, onSubmit() {} })
+    expect(mounted?.surface).toBeDefined()
+    const rootNode = mounted!.surface.componentsModel.get('root')
+    expect(rootNode?.properties.children).toEqual(['title', 'root__stat_row_0', 'note'])
+    const rowNode = mounted!.surface.componentsModel.get('root__stat_row_0')
+    expect(rowNode?.type).toBe('Row')
+    expect(rowNode?.properties.children).toEqual(['s1', 's2', 's3', 's4'])
+    mounted!.processor.dispose()
+  })
+
+  it('renders custom clickable date picker and handles ISO date helpers', () => {
+    expect(normalizeDateTimePart('2026-12-11T09:30:45Z', 'date')).toBe('2026-12-11')
+    expect(normalizeDateTimePart('2026-12-11T09:30:45+08:00', 'time')).toBe('09:30')
+    expect(parseIsoDate('2026-12-11')).toEqual({ year: 2026, month: 11, day: 11 })
+    expect(parseIsoDate('2026-02-30')).toBeNull()
+    expect(formatDisplayDate('2026-12-11')).toBe('2026/12/11')
+    expect(isDateDisabled('2026-12-10', '2026-12-11', '2026-12-20')).toBe(true)
+    expect(isDateDisabled('2026-12-11', '2026-12-11', '2026-12-20')).toBe(false)
+    expect(isDateDisabled('2026-12-21', '2026-12-11', '2026-12-20')).toBe(true)
+
+    const cells = buildCalendarCells(2026, 11, '2026-12-24')
+    expect(cells).toHaveLength(42)
+    expect(cells.find(c => c.iso === '2026-12-24')?.isToday).toBe(true)
+    expect(cells.find(c => c.iso === '2026-11-30')?.inCurrentMonth).toBe(false)
+    expect(cells.find(c => c.iso === '2026-12-01')?.inCurrentMonth).toBe(true)
+
+    const state = createEmptySurfaceState('date-test')
+    applyA2UIMessage(state, {
+      createSurface: {
+        surfaceId: 'date-test',
+        catalogId: BASIC_CATALOG_ID,
+        components: [
+          {
+            id: 'launch',
+            component: 'DateTimeInput',
+            label: '预计上线日期（必填）',
+            enableDate: true,
+            enableTime: false,
+            value: { '@path': '/launchDate' },
+          },
+        ],
+        dataModel: { launchDate: '2026-12-11' },
+      },
+    })
+
+    const html = renderToStaticMarkup(createElement(LensDateTimeInput, {
+      node: state.components.get('launch')!,
+      store: new SurfaceStore(state),
+      interactionLocked: false,
+      renderChild: () => null,
+      onTriggerAction() {},
+    }))
+    expect(html).toContain('class="lens-date-trigger"')
+    expect(html).toContain('cursor:pointer')
+    expect(html).toContain('2026/12/11')
+    expect(html).toContain('预计上线日期（必填）')
+    expect(html).not.toContain('type="date"')
+
+    const mounted = mountSurface({
+      state,
+      renderExtension: () => null,
+      onSubmit() {},
+      fallback: null,
+    })
+    expect(mounted).not.toBeNull()
+    mounted?.processor.dispose()
   })
 })

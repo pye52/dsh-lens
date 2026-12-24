@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CartesianChart, MultiSeriesChart, serializeChartCsv, type ChartSeriesItem } from './cartesian.js'
 import { extractActionEvent, getByJsonPointer, isBinding, isRecord } from '../shared/schema.js'
-import { collectHiddenPaths, evaluateDynamicBoolean } from '../shared/functions.js'
+import { collectHiddenPaths, evaluateDynamicBoolean, resolveDynamicValue } from '../shared/functions.js'
 import { LensFile, LensImageGallery } from './attachments.js'
+import { LensDateTimeControl } from './date-picker.js'
 import { typography } from './typography.js'
 import type { SurfaceStore } from '../shared/reducer.js'
 import type { A2UIComponentNode } from '../shared/types.js'
@@ -12,6 +13,7 @@ import {
   CHART_PALETTE_VARS,
   csvEscapeCell,
   cssVar,
+  formatStatNumber,
   isSignedDeltaString,
   parseNumericValue,
   splitNumberUnit,
@@ -56,12 +58,18 @@ export function nodeProp<T = unknown>(node: A2UIComponentNode, key: string): T |
 
 function useResolvedProp<T>(store: SurfaceStore, value: unknown, fallback: T): T {
   const path = isBinding(value) ? value['@path'] : null
-  const bound = useSyncExternalStore(
-    (cb) => (path ? store.subscribePath(path, cb) : () => {}),
-    () => (path ? store.getPathValue(path) : undefined),
-    () => (path ? store.getPathValue(path) : undefined),
+  const isCall = isRecord(value) && typeof value['@call'] === 'string'
+  const subPath = path ?? (isCall ? '/' : null)
+  const snap = useSyncExternalStore(
+    (cb) => (subPath ? store.subscribePath(subPath, cb) : () => {}),
+    () => (path ? store.getPathValue(path) : isCall ? store.getSnapshot().dataModel : undefined),
+    () => (path ? store.getPathValue(path) : isCall ? store.getSnapshot().dataModel : undefined),
   )
-  if (path) return (bound as T) ?? fallback
+  if (path) return (snap as T) ?? fallback
+  if (isCall) {
+    const resolved = resolveDynamicValue(value, (snap as Record<string, unknown>) ?? {})
+    return (resolved as T) ?? fallback
+  }
   return (value as T) ?? fallback
 }
 
@@ -110,13 +118,47 @@ export const LensCard: React.FC<ComponentRenderProps> = ({ node, renderChild }) 
   )
 }
 
-export const LensStack: React.FC<ComponentRenderProps> = ({ node, renderChild }) => {
+export const LensStack: React.FC<ComponentRenderProps> = ({ node, store, renderChild }) => {
   const isRow = node.component === 'Row' || nodeProp(node, 'direction') === 'row' || nodeProp(node, 'direction') === 'horizontal'
-  const gap = typeof nodeProp(node, 'gap') === 'number' ? (nodeProp(node, 'gap') as number) : isRow ? 12 : 12
+  const gap = typeof nodeProp(node, 'gap') === 'number' ? (nodeProp(node, 'gap') as number) : 12
   const wrap = nodeProp(node, 'wrap') || isRow ? 'wrap' : 'nowrap'
   const childIds = Array.isArray(node.children) ? node.children : []
+
+  if (!isRow) {
+    const components = store.getSnapshot().components
+    const grouped: React.ReactNode[] = []
+    let i = 0
+    while (i < childIds.length) {
+      const id = childIds[i]
+      if (components.get(id)?.component === 'Stat') {
+        let j = i
+        while (j < childIds.length && components.get(childIds[j])?.component === 'Stat') j++
+        const run = childIds.slice(i, j)
+        if (run.length >= 2 && run.length <= 4) {
+          grouped.push(
+            <div
+              key={`stat-row-${i}`}
+              style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}
+            >
+              {run.map(sid => <React.Fragment key={sid}>{renderChild(sid)}</React.Fragment>)}
+            </div>,
+          )
+          i = j
+          continue
+        }
+      }
+      grouped.push(<React.Fragment key={id}>{renderChild(id)}</React.Fragment>)
+      i++
+    }
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap, flexWrap: wrap, minWidth: 0 }}>
+        {grouped}
+      </div>
+    )
+  }
+
   return (
-    <div style={{ display: 'flex', flexDirection: isRow ? 'row' : 'column', gap, flexWrap: wrap, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'row', gap, flexWrap: wrap, minWidth: 0 }}>
       {childIds.map((id) => (
         <React.Fragment key={id}>{renderChild(id)}</React.Fragment>
       ))}
@@ -152,6 +194,7 @@ export const LensTabs: React.FC<ComponentRenderProps> = ({ node, store, renderCh
       <div style={{ display: 'flex', overflowX: 'auto', whiteSpace: 'nowrap', gap: 6, borderBottom: `1px solid ${cssVar.border}`, marginBottom: 10 }}>
         {children.map((id, idx) => (
           <button
+            className="lens-tab"
             key={id}
             type="button"
             onClick={() => selectTab(idx)}
@@ -171,7 +214,9 @@ export const LensTabs: React.FC<ComponentRenderProps> = ({ node, store, renderCh
           </button>
         ))}
       </div>
-      {children[active] ? renderChild(children[active]) : null}
+      <div key={active} className="lens-tab-panel">
+        {children[active] ? renderChild(children[active]) : null}
+      </div>
     </div>
   )
 }
@@ -200,9 +245,9 @@ export const LensText: React.FC<ComponentRenderProps> = ({ node, store }) => {
   const text = useResolvedProp<string>(store, nodeProp(node, 'text'), '')
   const variant = nodeProp<string>(node, 'variant') ?? 'body'
   const styles: Record<string, React.CSSProperties> = {
-    h1: { ...typography.title, color: cssVar.text },
-    h2: { ...typography.subtitle, color: cssVar.text },
-    h3: { ...typography.subtitle, fontSize: 13.5, color: cssVar.text },
+    h1: { ...typography.h2, color: cssVar.text },
+    h2: { ...typography.h2, color: cssVar.text },
+    h3: { ...typography.h3, color: cssVar.text },
     body: { color: cssVar.text },
     caption: { ...typography.caption, color: cssVar.muted },
     muted: { ...typography.caption, color: cssVar.muted },
@@ -236,9 +281,17 @@ export const LensBadge: React.FC<ComponentRenderProps> = ({ node, store }) => {
 }
 
 export const LensStat: React.FC<ComponentRenderProps> = ({ node, store }) => {
-  const label = useResolvedProp<string>(store, nodeProp(node, 'label'), '')
-  const value = useResolvedProp<string | number>(store, nodeProp(node, 'value'), '—')
-  const delta = useResolvedProp<string | undefined>(store, nodeProp(node, 'delta'), undefined)
+  const rawLabel = useResolvedProp<unknown>(store, nodeProp(node, 'label'), '')
+  const rawValue = useResolvedProp<unknown>(store, nodeProp(node, 'value'), '—')
+  const rawDelta = useResolvedProp<unknown>(store, nodeProp(node, 'delta'), undefined)
+  const label = typeof rawLabel === 'string' || typeof rawLabel === 'number' ? String(rawLabel) : ''
+  const value =
+    typeof rawValue === 'number'
+      ? formatStatNumber(rawValue)
+      : typeof rawValue === 'string'
+        ? rawValue
+        : '—'
+  const delta = typeof rawDelta === 'string' || typeof rawDelta === 'number' ? String(rawDelta) : undefined
   const spark = nodeProp<number[]>(node, 'spark')
   const isHero = nodeProp<string>(node, 'size') === 'hero'
   const tone = nodeProp<string>(node, 'tone')
@@ -247,7 +300,7 @@ export const LensStat: React.FC<ComponentRenderProps> = ({ node, store }) => {
     ? cssVar.badgeSuccessText
     : signedDelta === 'neg'
       ? cssVar.badgeDangerText
-      : cssVar.accent
+      : cssVar.muted
   const parts = splitNumberUnit(value)
   const numberColor = tone && tone !== 'neutral' ? toneColors(tone).text : cssVar.text
   const sparkColor =
@@ -263,17 +316,18 @@ export const LensStat: React.FC<ComponentRenderProps> = ({ node, store }) => {
       style={{
         background: cssVar.bg,
         border: `1px solid ${cssVar.border}`,
-        borderRadius: 10,
-        padding: isHero ? '14px 18px' : '12px 14px',
+        borderRadius: 12,
+        padding: isHero ? '16px 18px' : '14px 16px',
         minWidth: 0,
+        width: '100%',
+        boxSizing: 'border-box',
         overflowWrap: 'anywhere',
-        flex: '1 1 140px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 3,
+        gap: 5,
       }}
     >
-      <div style={{ fontSize: 12, color: cssVar.muted }}>{label}</div>
+      <div style={{ fontSize: 12.5, lineHeight: 1.4, color: cssVar.muted }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div
           style={{
@@ -422,7 +476,7 @@ export const LensTable: React.FC<ComponentRenderProps> = ({ node, store }) => {
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 80 }}>
           <div style={{ flex: 1, height: 6, borderRadius: 999, background: cssVar.well, overflow: 'hidden' }}>
-            <div style={{ width: `${pct}%`, height: '100%', background: cssVar.accent, borderRadius: 999 }} />
+            <div className="lens-progress-fill" style={{ width: `${pct}%`, height: '100%', background: cssVar.accent, borderRadius: 999 }} />
           </div>
           <span style={{ fontSize: 12, color: cssVar.muted, ...typography.tabular }}>{String(raw ?? '')}</span>
         </div>
@@ -466,23 +520,42 @@ export const LensTable: React.FC<ComponentRenderProps> = ({ node, store }) => {
         </span>
       )
     }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return formatStatNumber(raw)
+    }
     if (/[`*=~\[]/.test(text)) return <InlineRichText text={text} />
     return text
   }
 
   const canFullscreen = columns.length > 3 || rawRows.length > 6
+  const anchorColKey = columns.find(c => !numericCols.has(c.key))?.key
 
-  const tableElement = (
-    <div style={{ overflowX: 'auto', border: `1px solid ${cssVar.border}`, borderRadius: 10 }}>
+  const footerBtnStyle = (active: boolean): React.CSSProperties => ({
+    padding: '4px 9px',
+    borderRadius: 6,
+    border: '1px solid transparent',
+    background: 'transparent',
+    color: active ? cssVar.badgeSuccessText : cssVar.muted,
+    fontSize: 12,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+  })
+
+  const tableScroll = (
+    <div style={{ width: 0, minWidth: '100%', overflowX: 'auto' }}>
       <table style={{ width: '100%', borderCollapse: 'collapse', ...typography.table, ...typography.tabular }}>
         <thead>
           <tr>
-            {Array.isArray(details) && <th style={{ width: 24, borderBottom: `1px solid ${cssVar.border}`, background: cssVar.bgMuted }} />}
+            {Array.isArray(details) && <th style={{ width: 28, borderBottom: `1px solid ${cssVar.border}`, background: cssVar.well }} />}
             {columns.map((col) => {
               const isSorted = sortKey === col.key
               const alignRight = numericCols.has(col.key)
               return (
                 <th
+                  className="lens-table-th"
                   key={col.key}
                   onClick={() => {
                     if (isSorted) setAsc(!asc)
@@ -493,78 +566,112 @@ export const LensTable: React.FC<ComponentRenderProps> = ({ node, store }) => {
                   }}
                   style={{
                     textAlign: alignRight ? 'right' : 'left',
-                    padding: '8px 10px',
+                    padding: '9px 14px',
                     borderBottom: `1px solid ${cssVar.border}`,
-                    background: cssVar.bgMuted,
-                    color: isSorted ? cssVar.accent : cssVar.text,
-                    fontWeight: 600,
+                    background: cssVar.well,
+                    color: isSorted ? cssVar.accent : cssVar.muted,
+                    fontSize: 12,
+                    fontWeight: 500,
                     cursor: 'pointer',
                     userSelect: 'none',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {col.label} {isSorted ? (asc ? '▲' : '▼') : ''}
+                  <span>{col.label}</span>
+                  <span style={{ marginLeft: 4, fontSize: 10, opacity: isSorted ? 1 : 0.32 }}>
+                    {isSorted ? (asc ? '▲' : '▼') : '⇅'}
+                  </span>
                 </th>
               )
             })}
           </tr>
         </thead>
         <tbody>
-          {sortedRows.map(({ row, origIdx }, idx) => {
-            const detail = Array.isArray(details) ? details[origIdx] : undefined
-            const hasDetail = detail !== undefined && detail !== null
-            const isExpanded = expandedRow === origIdx
-            return (
-              <React.Fragment key={origIdx}>
-                <tr
-                  style={{
-                    borderBottom: idx < sortedRows.length - 1 || totals || isExpanded ? `1px solid ${cssVar.border}` : 'none',
-                  }}
-                >
-                  {Array.isArray(details) && (
-                    <td style={{ padding: '6px 4px', textAlign: 'center' }}>
-                      {hasDetail && (
-                        <button
-                          type="button"
-                          onClick={() => setExpandedRow(isExpanded ? null : origIdx)}
-                          aria-expanded={isExpanded}
-                          style={{ border: 'none', background: 'none', color: cssVar.muted, cursor: 'pointer', fontSize: 11 }}
-                        >
-                          {isExpanded ? '▾' : '▸'}
-                        </button>
-                      )}
-                    </td>
-                  )}
-                  {columns.map((col) => (
-                    <td
-                      key={col.key}
-                      style={{
-                        padding: '8px 10px',
-                        color: cssVar.text,
-                        textAlign: numericCols.has(col.key) ? 'right' : 'left',
-                        whiteSpace: wrapText && !numericCols.has(col.key) ? 'pre-wrap' : 'nowrap',
-                        overflowWrap: wrapText ? 'anywhere' : undefined,
-                      }}
-                    >
-                      {renderCell(col, row[col.key])}
-                    </td>
-                  ))}
-                </tr>
-                {isExpanded && hasDetail && (
-                  <tr style={{ background: cssVar.well, borderBottom: idx < sortedRows.length - 1 || totals ? `1px solid ${cssVar.border}` : 'none' }}>
-                    <td colSpan={columns.length + 1} style={{ padding: '8px 12px', ...typography.caption, color: cssVar.muted }}>
-                      <InlineRichText text={typeof detail === 'string' ? detail : JSON.stringify(detail)} />
-                    </td>
+          {sortedRows.length === 0 ? (
+            <tr>
+              <td
+                colSpan={columns.length + (Array.isArray(details) ? 1 : 0)}
+                style={{ padding: '24px 14px', textAlign: 'center', ...typography.caption, color: cssVar.muted }}
+              >
+                {t('table.empty')}
+              </td>
+            </tr>
+          ) : (
+            sortedRows.map(({ row, origIdx }, idx) => {
+              const detail = Array.isArray(details) ? details[origIdx] : undefined
+              const hasDetail = detail !== undefined && detail !== null
+              const isExpanded = expandedRow === origIdx
+              return (
+                <React.Fragment key={origIdx}>
+                  <tr
+                    className="lens-table-row"
+                    style={{
+                      borderBottom: idx < sortedRows.length - 1 || totals || isExpanded ? `1px solid ${cssVar.border}` : 'none',
+                    }}
+                  >
+                    {Array.isArray(details) && (
+                      <td style={{ padding: '8px 4px 8px 10px', textAlign: 'center' }}>
+                        {hasDetail && (
+                          <button
+                            className="lens-chevron"
+                            type="button"
+                            onClick={() => setExpandedRow(isExpanded ? null : origIdx)}
+                            aria-expanded={isExpanded}
+                            style={{ border: 'none', background: 'none', color: cssVar.muted, cursor: 'pointer', fontSize: 11 }}
+                          >
+                            ▸
+                          </button>
+                        )}
+                      </td>
+                    )}
+                    {columns.map((col) => (
+                      <td
+                        key={col.key}
+                        style={{
+                          padding: '10px 14px',
+                          fontSize: 13.5,
+                          lineHeight: 1.5,
+                          fontWeight: col.key === anchorColKey ? 500 : 400,
+                          color: cssVar.text,
+                          textAlign: numericCols.has(col.key) ? 'right' : 'left',
+                          whiteSpace: wrapText && !numericCols.has(col.key) ? 'pre-wrap' : 'nowrap',
+                          overflowWrap: wrapText ? 'anywhere' : undefined,
+                        }}
+                      >
+                        {renderCell(col, row[col.key])}
+                      </td>
+                    ))}
                   </tr>
-                )}
-              </React.Fragment>
-            )
-          })}
+                  {isExpanded && hasDetail && (
+                    <tr className="lens-detail-row" style={{ background: cssVar.well, borderBottom: idx < sortedRows.length - 1 || totals ? `1px solid ${cssVar.border}` : 'none' }}>
+                      <td colSpan={columns.length + 1} style={{ padding: '10px 14px', ...typography.caption, color: cssVar.muted }}>
+                        <InlineRichText text={typeof detail === 'string' ? detail : JSON.stringify(detail)} />
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              )
+            })
+          )}
           {totals && (
-            <tr style={{ background: cssVar.bgMuted, fontWeight: 600 }}>
+            <tr
+              style={{
+                background: cssVar.well,
+                borderTop: '1.5px solid color-mix(in srgb, var(--lens-text) 12%, transparent)',
+                fontWeight: 600,
+              }}
+            >
               {Array.isArray(details) && <td />}
               {columns.map((col, ci) => (
-                <td key={col.key} style={{ padding: '8px 10px', textAlign: numericCols.has(col.key) ? 'right' : 'left', color: cssVar.text }}>
+                <td
+                  key={col.key}
+                  style={{
+                    padding: '10px 14px',
+                    fontSize: 13,
+                    textAlign: numericCols.has(col.key) ? 'right' : 'left',
+                    color: cssVar.text,
+                  }}
+                >
                   {totals[col.key] ?? (ci === 0 ? t('table.total') : '')}
                 </td>
               ))}
@@ -576,50 +683,145 @@ export const LensTable: React.FC<ComponentRenderProps> = ({ node, store }) => {
   )
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {(showFilter || canFullscreen) && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {showFilter ? (
-            <input
-              type="search"
-              value={filterText}
-              onChange={e => handleFilterChange(e.target.value)}
-              placeholder={t('table.filterPlaceholder')}
-              style={{
-                flex: '1 1 180px', maxWidth: 280, padding: '5px 10px',
-                borderRadius: 8, border: `1px solid ${cssVar.border}`,
-                background: cssVar.well, color: cssVar.text, fontSize: 12.5,
-              }}
-            />
-          ) : <span />}
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        minWidth: 0,
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+        border: `1px solid ${cssVar.border}`,
+        borderRadius: 12,
+        background: cssVar.bg,
+        overflow: 'hidden',
+      }}
+    >
+      {(showFilter || canFullscreen || title) && (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            borderBottom: `1px solid ${cssVar.border}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 200px', minWidth: 0 }}>
+            {title && <span style={{ ...typography.h3, color: cssVar.text, whiteSpace: 'nowrap' }}>{title}</span>}
+            {showFilter && (
+              <div style={{ position: 'relative', flex: '1 1 160px', maxWidth: 260, minWidth: 140 }}>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    left: 10,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: cssVar.muted,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <input
+                  className="lens-input"
+                  type="search"
+                  value={filterText}
+                  onChange={e => handleFilterChange(e.target.value)}
+                  placeholder={t('table.filterPlaceholder')}
+                  style={{
+                    boxSizing: 'border-box',
+                    width: '100%',
+                    padding: filterText ? '6px 26px 6px 30px' : '6px 10px 6px 30px',
+                    borderRadius: 8,
+                    border: `1px solid ${cssVar.border}`,
+                    background: cssVar.well,
+                    color: cssVar.text,
+                    fontSize: 12.5,
+                    fontFamily: 'inherit',
+                  }}
+                />
+                {filterText && (
+                  <button
+                    type="button"
+                    aria-label={t('table.close')}
+                    onClick={() => handleFilterChange('')}
+                    style={{
+                      position: 'absolute',
+                      right: 6,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      border: 'none',
+                      background: 'none',
+                      color: cssVar.muted,
+                      cursor: 'pointer',
+                      fontSize: 13,
+                      lineHeight: 1,
+                      padding: 2,
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )}
+            <span style={{ fontSize: 12, color: cssVar.muted, whiteSpace: 'nowrap', ...typography.tabular }}>
+              {filterText.trim() ? `${sortedRows.length} / ${rawRows.length}` : `${rawRows.length}`}
+            </span>
+          </div>
           {canFullscreen && (
-            <button type="button" onClick={() => setFullscreen(true)} style={ghostBtnStyle}>
+            <button className="lens-btn lens-btn-ghost" type="button" onClick={() => setFullscreen(true)} style={ghostBtnStyle}>
               {t('table.fullscreen')}
             </button>
           )}
         </div>
       )}
-      {tableElement}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
-        <button type="button" onClick={() => copyText('md', buildMarkdown())} style={ghostBtnStyle}>
-          {copied === 'md' ? t('table.copied') : t('table.copyMd')}
+      {tableScroll}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'flex-end',
+          alignItems: 'center',
+          gap: 4,
+          flexWrap: 'wrap',
+          padding: '6px 12px',
+          borderTop: `1px solid ${cssVar.border}`,
+        }}
+      >
+        <button className="lens-btn lens-btn-ghost" type="button" onClick={() => copyText('md', buildMarkdown())} style={footerBtnStyle(copied === 'md')}>
+          {copied === 'md' ? `✓ ${t('table.copied')}` : t('table.copyMd')}
         </button>
-        <button type="button" onClick={() => copyText('csv', buildCsv())} style={ghostBtnStyle}>
-          {copied === 'csv' ? t('table.copied') : t('table.copyCsv')}
+        <button className="lens-btn lens-btn-ghost" type="button" onClick={() => copyText('csv', buildCsv())} style={footerBtnStyle(copied === 'csv')}>
+          {copied === 'csv' ? `✓ ${t('table.copied')}` : t('table.copyCsv')}
         </button>
-        <button type="button" onClick={() => downloadBlob(`${node.id}.csv`, buildCsv(), 'text/csv;charset=utf-8')} style={ghostBtnStyle}>
+        <button className="lens-btn lens-btn-ghost" type="button" onClick={() => downloadBlob(`${node.id}.csv`, buildCsv(), 'text/csv;charset=utf-8')} style={footerBtnStyle(false)}>
           {t('table.exportCsv')}
         </button>
         <button
+          className="lens-btn lens-btn-ghost"
           type="button"
           onClick={() => downloadBlob(`${node.id}.json`, JSON.stringify(rawRows, null, 2), 'application/json')}
-          style={ghostBtnStyle}
+          style={footerBtnStyle(false)}
         >
           {t('table.exportJson')}
         </button>
       </div>
       <FullscreenModal title={title} open={fullscreen} onClose={() => setFullscreen(false)}>
-        {tableElement}
+        <div style={{ border: `1px solid ${cssVar.border}`, borderRadius: 10, overflow: 'hidden' }}>
+          {tableScroll}
+        </div>
       </FullscreenModal>
     </div>
   )
@@ -687,6 +889,7 @@ export const LensChart: React.FC<ComponentRenderProps> = ({ node, store }) => {
               const dash = frac * 100
               const el = (
                 <circle
+                  className="lens-chart-slice"
                   key={`${d.label}-${i}`}
                   r={kind === 'donut' ? 30 : 25}
                   cx={50}
@@ -738,14 +941,78 @@ export const LensChart: React.FC<ComponentRenderProps> = ({ node, store }) => {
   )
 
   return (
-    <div style={{ minWidth: 0, width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {chartBody}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-        <button type="button" onClick={copyCsv} style={ghostBtnStyle}>
-          {copied ? t('table.copied') : t('table.copyCsv')}
+    <div
+      style={{
+        minWidth: 0,
+        width: '100%',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        border: `1px solid ${cssVar.border}`,
+        borderRadius: 12,
+        background: cssVar.bg,
+        overflow: 'hidden',
+      }}
+    >
+      {title && (
+        <div
+          style={{
+            padding: '11px 16px',
+            borderBottom: `1px solid ${cssVar.border}`,
+            ...typography.h3,
+            color: cssVar.text,
+          }}
+        >
+          {title}
+        </div>
+      )}
+      <div style={{ padding: '14px 16px 10px' }}>
+        {chartBody}
+      </div>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'flex-end',
+          alignItems: 'center',
+          gap: 4,
+          padding: '6px 12px',
+          borderTop: `1px solid ${cssVar.border}`,
+        }}
+      >
+        <button
+          className="lens-btn lens-btn-ghost"
+          type="button"
+          onClick={copyCsv}
+          style={{
+            padding: '4px 9px',
+            borderRadius: 6,
+            border: '1px solid transparent',
+            background: 'transparent',
+            color: copied ? cssVar.badgeSuccessText : cssVar.muted,
+            fontSize: 12,
+            fontFamily: 'inherit',
+            cursor: 'pointer',
+          }}
+        >
+          {copied ? `✓ ${t('table.copied')}` : t('table.copyCsv')}
         </button>
         {kind !== 'pie' && kind !== 'donut' && (
-          <button type="button" onClick={() => setFullscreen(true)} style={ghostBtnStyle}>
+          <button
+            className="lens-btn lens-btn-ghost"
+            type="button"
+            onClick={() => setFullscreen(true)}
+            style={{
+              padding: '4px 9px',
+              borderRadius: 6,
+              border: '1px solid transparent',
+              background: 'transparent',
+              color: cssVar.muted,
+              fontSize: 12,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+            }}
+          >
             {t('table.fullscreen')}
           </button>
         )}
@@ -803,6 +1070,7 @@ export const LensButton: React.FC<ComponentRenderProps> = ({
         </div>
       )}
       <button
+        className={isPrimary ? 'lens-btn lens-btn-primary' : 'lens-btn lens-btn-ghost'}
         type="button"
         disabled={disabled}
         onClick={trigger}
@@ -833,6 +1101,7 @@ export const LensSelect: React.FC<ComponentRenderProps> = ({ node, store, intera
     <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 13 }}>
       {label && <span style={{ color: cssVar.text, fontWeight: 500 }}>{label}</span>}
       <select
+        className="lens-input"
         disabled={interactionLocked}
         value={value}
         onChange={(e) => store.setLocalData(path, e.target.value)}
@@ -842,7 +1111,7 @@ export const LensSelect: React.FC<ComponentRenderProps> = ({ node, store, intera
           padding: '8px 12px',
           borderRadius: 10,
           border: `1px solid ${cssVar.border}`,
-          background: cssVar.well,
+          background: interactionLocked ? cssVar.well : cssVar.bg,
           color: cssVar.text,
           fontSize: 13.5,
         }}
@@ -881,6 +1150,7 @@ export const LensChoicePicker: React.FC<ComponentRenderProps> = ({ node, store, 
           const on = selected.includes(opt.value)
           return (
             <button
+              className="lens-choice"
               key={opt.value}
               type="button"
               disabled={interactionLocked}
@@ -890,10 +1160,11 @@ export const LensChoicePicker: React.FC<ComponentRenderProps> = ({ node, store, 
                 textAlign: 'left',
                 padding: chips ? '6px 12px' : '9px 12px',
                 borderRadius: 10,
-                border: `1px solid ${on ? cssVar.accent : 'transparent'}`,
-                background: on ? cssVar.badgeInfoBg : cssVar.well,
-                color: on ? cssVar.accent : cssVar.text,
-                fontWeight: on ? 600 : 400,
+                border: `1px solid ${on ? cssVar.accent : cssVar.border}`,
+                background: on ? cssVar.accentSoft : interactionLocked ? cssVar.well : cssVar.bg,
+                color: on ? cssVar.accentLabel : interactionLocked ? cssVar.muted : cssVar.text,
+                opacity: interactionLocked ? 0.65 : 1,
+                fontWeight: 500,
                 cursor: interactionLocked ? 'not-allowed' : 'pointer',
                 fontSize: 13,
               }}
@@ -914,12 +1185,15 @@ export const LensCheckBox: React.FC<ComponentRenderProps> = ({ node, store, inte
   const label = nodeProp<string>(node, 'label') ?? ''
   return (
     <label
+      className="lens-check"
       style={{
+        position: 'relative',
         display: 'flex', alignItems: 'center', gap: 10,
-        padding: '8px 12px', borderRadius: 10,
-        background: checked ? cssVar.badgeInfoBg : cssVar.well,
+        padding: '9px 12px', borderRadius: 10,
+        background: checked ? cssVar.accentSoft : cssVar.well,
         border: `1px solid ${checked ? cssVar.accent : 'transparent'}`,
         fontSize: 13.5, cursor: interactionLocked ? 'not-allowed' : 'pointer',
+        userSelect: 'none',
       }}
     >
       <input
@@ -927,7 +1201,23 @@ export const LensCheckBox: React.FC<ComponentRenderProps> = ({ node, store, inte
         disabled={interactionLocked}
         checked={checked}
         onChange={e => store.setLocalData(path, e.target.checked)}
+        style={{ position: 'absolute', opacity: 0, width: 1, height: 1, margin: 0, pointerEvents: 'none' }}
       />
+      <span
+        aria-hidden="true"
+        className="lens-checkbox-box"
+        style={{
+          background: checked ? cssVar.accent : cssVar.bg,
+          border: `1.5px solid ${checked ? cssVar.accent : 'color-mix(in srgb, var(--lens-text) 24%, transparent)'}`,
+          color: cssVar.accentText,
+        }}
+      >
+        {checked && (
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2.5 6.3 5 8.8 9.5 3.6" />
+          </svg>
+        )}
+      </span>
       <span style={{ color: cssVar.text }}>{label}</span>
     </label>
   )
@@ -941,6 +1231,7 @@ export const LensCheckList: React.FC<ComponentRenderProps> = ({ node, store, int
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {items.map((item, idx) => (
         <label
+          className="lens-check"
           key={item.id ?? idx}
           style={{
             display: 'flex', alignItems: 'center', gap: 8,
@@ -977,19 +1268,22 @@ export const LensSlider: React.FC<ComponentRenderProps> = ({ node, store, intera
     : steps && steps > 0 ? (max - min) / steps : 1
   const label = nodeProp<string>(node, 'label')
   const value = useResolvedProp<number>(store, { '@path': path }, min)
+  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0
   return (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <span style={{ color: cssVar.muted }}>{label}</span>
-        <strong style={typography.tabular}>{value}</strong>
+    <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 13, width: '100%' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <span style={{ color: cssVar.text, fontWeight: 500 }}>{label}</span>
+        <strong style={{ color: cssVar.text, ...typography.tabular }}>{value}</strong>
       </div>
       <input
         type="range"
+        className="lens-range"
         disabled={interactionLocked}
         min={min}
         max={max}
         step={step}
         value={value}
+        style={{ '--lens-slider-pct': `${pct}%` } as React.CSSProperties}
         onChange={(e) => store.setLocalData(path, Number(e.target.value))}
       />
     </label>
@@ -1009,7 +1303,7 @@ export const LensTextField: React.FC<ComponentRenderProps> = ({ node, store, int
     padding: '8px 12px',
     borderRadius: 10,
     border: `1px solid ${cssVar.border}`,
-    background: cssVar.well,
+    background: interactionLocked ? cssVar.well : cssVar.bg,
     color: cssVar.text,
     fontSize: 13.5,
     fontFamily: 'inherit',
@@ -1019,6 +1313,7 @@ export const LensTextField: React.FC<ComponentRenderProps> = ({ node, store, int
       {label && <span style={{ color: cssVar.text, fontWeight: 500 }}>{label}</span>}
       {variant === 'longText' ? (
         <textarea
+          className="lens-input"
           rows={3}
           disabled={interactionLocked}
           value={value}
@@ -1028,6 +1323,7 @@ export const LensTextField: React.FC<ComponentRenderProps> = ({ node, store, int
         />
       ) : (
         <input
+          className="lens-input"
           type={variant === 'number' ? 'number' : 'text'}
           disabled={interactionLocked}
           value={value}
@@ -1045,24 +1341,22 @@ export const LensDateTimeInput: React.FC<ComponentRenderProps> = ({ node, store,
   const path = isBinding(valueProp) ? valueProp['@path'] : `/dates/${node.id}`
   const value = useResolvedProp<string>(store, { '@path': path }, '')
   const label = nodeProp<string>(node, 'label')
+  const min = nodeProp<string>(node, 'min')
+  const max = nodeProp<string>(node, 'max')
   const enableTime = Boolean(nodeProp(node, 'enableTime'))
   const enableDate = nodeProp(node, 'enableDate') !== false || !enableTime
-  const type = enableDate && enableTime ? 'datetime-local' : enableTime ? 'time' : 'date'
   return (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 13 }}>
-      {label && <span style={{ color: cssVar.text, fontWeight: 500 }}>{label}</span>}
-      <input
-        type={type}
-        disabled={interactionLocked}
-        value={value}
-        onChange={e => store.setLocalData(path, e.target.value)}
-        style={{
-          width: '100%', boxSizing: 'border-box', padding: '8px 12px',
-          borderRadius: 10, border: `1px solid ${cssVar.border}`,
-          background: cssVar.well, color: cssVar.text, fontSize: 13.5,
-        }}
-      />
-    </label>
+    <LensDateTimeControl
+      idPrefix={node.id}
+      value={value}
+      onChange={next => store.setLocalData(path, next)}
+      label={label}
+      enableDate={enableDate}
+      enableTime={enableTime}
+      min={typeof min === 'string' ? min : undefined}
+      max={typeof max === 'string' ? max : undefined}
+      disabled={interactionLocked}
+    />
   )
 }
 

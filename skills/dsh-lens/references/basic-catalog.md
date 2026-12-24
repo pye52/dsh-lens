@@ -13,7 +13,7 @@ Use stable IDs for updates. Keep input value types consistent with the bound dat
 - **`Divider`**: optional `axis` (`horizontal|vertical`).
 
 ## Display
-- **`Text`**: `text` (string, `{"@path":"/..."}`, or `{"@call":...}`), optional `variant` (`body|caption`). Supports safe inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `==highlight==`, `[link](https://...)`). Use `{"@call":"formatString","args":{"value":"..."}}` for live interpolation.
+- **`Text`**: `text` (string, `{"@path":"/..."}`, or `{"@call":...}`), optional `variant` (`h2|h3|body|caption`). Use `h2` for the single primary surface title, `h3` for section headings, `body` for prose (generous line-height), and `caption` for silver-gray footnotes/secondary notes. Supports safe inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `==highlight==`, `[link](https://...)`). Use `{"@call":"formatString","args":{"value":"..."}}` for live interpolation.
 - **`Icon`**: `name` (standard A2UI icon name, e.g. `check`, `warning`, `info`, `search`, `calendarToday`, `star`, `settings`).
 - **`Image`**: `url`, optional `description`, `fit` (`contain|cover|fill|none|scaleDown`), `variant` (`icon|avatar|smallFeature|mediumFeature|largeFeature|header`).
 - **`AudioPlayer` / `Video`**: `url`, optional `description` / `posterUrl`.
@@ -37,7 +37,8 @@ Use stable IDs for updates. Keep input value types consistent with the bound dat
   - `pluralize({value, zero?, one?, other})`
 - **Bounded Pure Calculation & Logic Functions**:
   - `calc({expr, ...vars})`: safe math/comparison expression (`+ - * / % ^ < <= > >= == !=`, `abs min max clamp round floor ceil sign sqrt pow exp ln log sin cos tan if(c,a,b)`, constants `pi`, `e`, max 256 chars / 16 depth). Returns `null` on divide-by-zero / NaN.
-    Example: `{"@call":"calc","args":{"expr":"price*qty*(1-off/100)","price":{"@path":"/price"},"qty":{"@path":"/qty"},"off":{"@path":"/off"}}}`
+    For currency or decimal display in `Stat`/`Text`, wrap `calc` in `formatCurrency` or `formatNumber({decimals})` instead of binding raw floats.
+    Example: `{"@call":"formatCurrency","args":{"currency":"USD","decimals":2,"value":{"@call":"calc","args":{"expr":"price*qty*(1-off/100)","price":{"@path":"/price"},"qty":{"@path":"/qty"},"off":{"@path":"/off"}}}}}`
   - Comparisons: `eq({left,right})`, `neq`, `gt`, `gte`, `lt`, `lte`, `inList({value,list})`, `isEmpty({value})`, `notEmpty({value})`.
   - Logical: `and({values:[...]})`, `or({values:[...]})`, `not({value:expression})`.
 

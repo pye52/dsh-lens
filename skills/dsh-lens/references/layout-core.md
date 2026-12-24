@@ -8,6 +8,6 @@ Every node uses flat A2UI v1.0 fields (`id`, `component`, fields directly on the
 - **`Tabs`**: `tabs: [{"title":"...","child":"<id>"}]`.
 - **`Modal`**: `trigger` (ID), `content` (ID).
 - **`Divider`**: optional `axis` (`horizontal|vertical`).
-- **`Text`**: `text` (string, `{"@path":"/..."}`, or `{"@call":...}`), optional `variant` (`body|caption`). Supports inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `==mark==`, `[link](https://...)`).
+- **`Text`**: `text` (string, `{"@path":"/..."}`, or `{"@call":...}`), optional `variant` (`h2|h3|body|caption`). Use `h2` for the primary surface title, `h3` for section headings, `body` for prose, and `caption` for silver-gray secondary info. Supports inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `==mark==`, `[link](https://...)`).
 - **`Icon`**: `name`.
 - **`Image`**: `url`, optional `description`, `fit`, `variant`.

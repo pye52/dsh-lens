@@ -6,7 +6,7 @@ import type { A2UIActionPayload, A2UIComponentNode, LensHintType, LensRenderer, 
 import { CATALOG_REGISTRY, type FormSource } from './catalog.js'
 import { useLensT } from './locale.js'
 import { LENS_MOTION_CSS, LensSkeleton } from './skeleton.js'
-import { buildThemeVariables, cssVar } from './theme.js'
+import { buildThemeVariables, cssVar, LENS_INTERACTION_CSS } from './theme.js'
 
 type OfficialModule = typeof import('./official-adapter.js')
 declare const require: { async: (path: string) => Promise<OfficialModule> }
@@ -187,8 +187,9 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({
     <div
       className="dsh-lens-surface"
       data-lens-theme={theme ?? 'oxide'}
-      style={{ display: 'flex', flexDirection: 'column', gap: 8, ...themeVars }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 10, ...themeVars }}
     >
+      <style data-lens-interactions="true">{LENS_INTERACTION_CSS}</style>
       {!snap.final && <style>{LENS_MOTION_CSS}</style>}
       {renderer === 'official-shadow' ? (
         <LensErrorBoundary fallback={native}>
@@ -260,6 +261,7 @@ export const LensActionCapsule: React.FC<{ rawText: string }> = ({ rawText }) =>
   return (
     <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, maxWidth: '100%' }}>
       <button
+        className="lens-pill-btn"
         type="button"
         onClick={() => setExpanded((v) => !v)}
         style={{
@@ -280,6 +282,7 @@ export const LensActionCapsule: React.FC<{ rawText: string }> = ({ rawText }) =>
       </button>
       {expanded && (
         <pre
+          className="lens-tab-panel"
           style={{
             margin: 0,
             padding: 8,

@@ -14,14 +14,14 @@ description: Compact Google A2UI v1.0 quick reference for lightweight sidecar mo
   - Never invent facts, URLs, or local file paths. Never ask for passwords/API keys/tokens/OTPs. Never use `TextField.variant: "obscured"`.
   - Never duplicate identical data as both `Table` and `Chart`.
   - No decorative side/top accent-stripe cards or heavy saturated `Callout` boxes for routine notes; use `Text` (`variant: "caption"`) or `KeyValue` instead. Reserve `Callout` for real blockers or risks.
-  - Local math/formatting: use `@call` with `calc`, `formatString`, `formatNumber`, `formatCurrency`, `formatDate`.
+  - Local math/formatting: use `@call` with `calc`, `formatString`, `formatNumber`, `formatCurrency`, `formatDate`. Wrap `calc` currency/decimal outputs in `formatCurrency` or `formatNumber` with explicit `decimals` instead of binding raw floats to `Stat.value`.
 - **Basic Components** (flat fields, no `props` wrapper needed):
   - `Column` / `Row` / `List`: `children` (string[] or `{componentId,path}`), `justify?`, `align?`, `weight?`
   - `Card`: `child` (single ID)
   - `Tabs`: `tabs: [{title, child}]`
   - `Modal`: `trigger`, `content`
   - `Divider`: `axis?` (`horizontal|vertical`)
-  - `Text`: `text`, `variant?` (`body|caption`)
+  - `Text`: `text`, `variant?` (`h2|h3|body|caption` — `h2` main title, `h3` section title, `caption` silver-gray secondary info)
   - `Icon`: `name`
   - `Image`: `url`, `description?`, `variant?`
   - `Button`: `child`, `variant?` (`primary|default|borderless`), `action: {event:{name,context}}`, `lockMode?` (`once|editable`)

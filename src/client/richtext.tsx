@@ -99,16 +99,58 @@ export const InlineRichText: React.FC<{ text: string; style?: React.CSSPropertie
 }
 
 export function RichMarkdownText({ markdown }: { markdown: string }) {
+  const hasHeading = /(?:^|\n)\s*#{1,3}\s+/.test(markdown)
+  if (!hasHeading) {
+    return (
+      <span
+        style={{
+          ...typography.prose,
+          fontFamily: 'inherit',
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+        }}
+      >
+        {/[`*=~\[]/.test(markdown) ? parseInlineTokens(markdown) : markdown}
+      </span>
+    )
+  }
+
+  const lines = markdown.split('\n')
   return (
-    <span
-      style={{
-        ...typography.body,
-        fontFamily: 'inherit',
-        whiteSpace: 'pre-wrap',
-        overflowWrap: 'anywhere',
-      }}
-    >
-      {/[`*=~\[]/.test(markdown) ? parseInlineTokens(markdown) : markdown}
-    </span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {lines.map((line, i) => {
+        const trimmed = line.trim()
+        if (!trimmed) return null
+        const h12 = /^#{1,2}\s+(.+)$/.exec(trimmed)
+        if (h12) {
+          return (
+            <div key={i} style={{ ...typography.h2, color: cssVar.text, marginTop: i > 0 ? 6 : 0 }}>
+              {parseInlineTokens(h12[1])}
+            </div>
+          )
+        }
+        const h3 = /^###\s+(.+)$/.exec(trimmed)
+        if (h3) {
+          return (
+            <div key={i} style={{ ...typography.h3, color: cssVar.text, marginTop: i > 0 ? 4 : 0 }}>
+              {parseInlineTokens(h3[1])}
+            </div>
+          )
+        }
+        return (
+          <div
+            key={i}
+            style={{
+              ...typography.prose,
+              fontFamily: 'inherit',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+            }}
+          >
+            {/[`*=~\[]/.test(line) ? parseInlineTokens(line) : line}
+          </div>
+        )
+      })}
+    </div>
   )
 }

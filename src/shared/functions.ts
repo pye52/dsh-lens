@@ -292,7 +292,9 @@ export function evaluateCalc(expr: string, scope: Record<string, unknown> = {}):
 
   const value = parseComparison(0)
   if (value === null || peek().type !== 'eof') return null
-  return Number.isFinite(value) ? value : null
+  if (!Number.isFinite(value)) return null
+  const cleaned = Number(value.toPrecision(12))
+  return Object.is(cleaned, -0) ? 0 : cleaned
 }
 
 function isValueEmpty(value: unknown): boolean {
@@ -314,7 +316,7 @@ export const CalcImplementation = createFunctionImplementation(
     name: 'calc',
     returnType: 'any',
     description: 'Evaluates a bounded mathematical/comparison expression over named arguments.',
-    schema: z.object({ expr: z.string().max(MAX_EXPR_LENGTH) }).catchall(z.unknown()),
+    schema: z.object({ expr: z.string().max(MAX_EXPR_LENGTH) }).passthrough(),
   },
   (args) => {
     const { expr, ...scope } = args
@@ -405,7 +407,7 @@ function resolvePointer(root: unknown, pointer: string): unknown {
   return cur
 }
 
-function resolveDynamicValue(expr: unknown, dataModel: Record<string, unknown>, depth = 0): unknown {
+export function resolveDynamicValue(expr: unknown, dataModel: Record<string, unknown>, depth = 0): unknown {
   if (depth > MAX_DEPTH || expr === null || expr === undefined) return expr
   if (typeof expr !== 'object') return expr
   if (Array.isArray(expr)) return expr.map(item => resolveDynamicValue(item, dataModel, depth + 1))
@@ -439,6 +441,52 @@ function resolveDynamicValue(expr: unknown, dataModel: Record<string, unknown>, 
       case 'calc': {
         const { expr: calcExpr, ...scope } = resolved
         return typeof calcExpr === 'string' ? evaluateCalc(calcExpr, scope) : null
+      }
+      case 'formatNumber': {
+        const num = toFiniteNumber(resolved.value)
+        if (num === null) return null
+        const decimals = typeof resolved.decimals === 'number' && Number.isInteger(resolved.decimals) && resolved.decimals >= 0 && resolved.decimals <= 8
+          ? resolved.decimals
+          : undefined
+        const useGrouping = resolved.grouping !== false
+        return new Intl.NumberFormat('en-US', {
+          useGrouping,
+          ...(decimals !== undefined
+            ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals }
+            : {}),
+        }).format(num)
+      }
+      case 'formatCurrency': {
+        const num = toFiniteNumber(resolved.value)
+        if (num === null) return null
+        const currency = typeof resolved.currency === 'string' && resolved.currency.trim()
+          ? resolved.currency.trim().toUpperCase()
+          : 'USD'
+        const decimals = typeof resolved.decimals === 'number' && Number.isInteger(resolved.decimals) && resolved.decimals >= 0 && resolved.decimals <= 8
+          ? resolved.decimals
+          : undefined
+        const useGrouping = resolved.grouping !== false
+        try {
+          return new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency,
+            useGrouping,
+            ...(decimals !== undefined
+              ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals }
+              : {}),
+          }).format(num)
+        } catch {
+          return `${currency} ${decimals !== undefined ? num.toFixed(decimals) : String(num)}`
+        }
+      }
+      case 'formatString': {
+        if (typeof resolved.value !== 'string') return resolved.value == null ? '' : String(resolved.value)
+        return resolved.value.replace(/\$\{([^}]+)\}/g, (_match, rawPath: string) => {
+          const p = rawPath.trim()
+          const ptr = p.startsWith('/') ? p : `/${p}`
+          const v = resolvePointer(dataModel, ptr)
+          return v === undefined || v === null ? '' : String(v)
+        })
       }
       default: return undefined
     }

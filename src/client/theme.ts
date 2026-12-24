@@ -2,6 +2,7 @@ import type { LensThemePresetName } from '../shared/types.js'
 import {
   buildThemeVariablesCss,
   LENS_THEME_PRESETS,
+  resolveThemePreset,
 } from './theme-presets.js'
 import { typography } from './typography.js'
 
@@ -79,23 +80,399 @@ export function toneColors(tone: unknown): { bg: string; text: string; border: s
   }
 }
 
+export const LENS_INTERACTION_CSS = `
+  @keyframes lens-fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes lens-modal-backdrop {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes lens-modal-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97) translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+
+  .lens-modal-backdrop {
+    animation: lens-modal-backdrop 150ms ease-out both;
+  }
+
+  .lens-modal-dialog {
+    animation: lens-modal-in 180ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .lens-btn {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease, opacity 150ms ease;
+  }
+  .lens-btn:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  .lens-btn-primary:hover:not(:disabled) {
+    background: var(--lens-primary-hover) !important;
+  }
+  .lens-btn-ghost:hover:not(:disabled) {
+    background: var(--lens-well) !important;
+    color: var(--lens-text) !important;
+    border-color: color-mix(in srgb, var(--lens-text) 20%, var(--lens-border)) !important;
+  }
+
+  .lens-pill-btn {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease;
+  }
+  .lens-pill-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--lens-text) 22%, var(--lens-border)) !important;
+    color: var(--lens-text) !important;
+  }
+  .lens-pill-btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .lens-tab {
+    transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
+  }
+  .lens-tab:hover:not(:disabled) {
+    color: var(--lens-text) !important;
+    background: var(--lens-well) !important;
+  }
+  .lens-tab:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .lens-tab-panel {
+    animation: lens-fade-in 160ms ease-out both;
+  }
+
+  .lens-choice {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease;
+  }
+  .lens-choice:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--lens-primary) 45%, var(--lens-border)) !important;
+  }
+  .lens-choice:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .lens-quiz-opt {
+    transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+  }
+  .lens-quiz-opt:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--lens-primary) 35%, var(--lens-border)) !important;
+    background: color-mix(in srgb, var(--lens-primary) 5%, var(--lens-well)) !important;
+  }
+  .lens-quiz-opt:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .lens-check {
+    transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+  }
+  .lens-check:hover {
+    background: color-mix(in srgb, var(--lens-primary) 6%, var(--lens-well)) !important;
+  }
+  .lens-check:active {
+    transform: scale(0.99);
+  }
+
+  .lens-input {
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
+  .lens-input:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--lens-text) 22%, var(--lens-border)) !important;
+  }
+  .lens-input:focus,
+  .lens-input:focus-visible {
+    outline: none;
+    border-color: var(--lens-primary) !important;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--lens-primary) 15%, transparent);
+  }
+
+  .lens-table-th {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .lens-table-th:hover {
+    background: var(--lens-well) !important;
+    color: var(--lens-text) !important;
+  }
+  .lens-table-th:active {
+    opacity: 0.75;
+  }
+
+  .lens-table-row {
+    transition: background-color 120ms ease;
+  }
+  .lens-table-row:hover {
+    background: var(--lens-well);
+  }
+
+  .lens-chevron {
+    display: inline-block;
+    transition: transform 160ms ease, color 140ms ease;
+  }
+  .lens-chevron[aria-expanded="true"] {
+    transform: rotate(90deg);
+    color: var(--lens-text) !important;
+  }
+
+  .lens-detail-row {
+    animation: lens-fade-in 150ms ease-out both;
+  }
+
+  .lens-card-interactive {
+    transition: border-color 160ms ease, transform 140ms ease, box-shadow 160ms ease;
+  }
+  .lens-card-interactive:hover {
+    border-color: color-mix(in srgb, var(--lens-primary) 45%, var(--lens-border)) !important;
+    transform: translateY(-1px);
+  }
+  .lens-card-interactive:active {
+    transform: scale(0.985);
+  }
+
+  .lens-progress-fill {
+    transition: width 280ms cubic-bezier(0.2, 0, 0, 1), stroke-dashoffset 320ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  @keyframes lens-step-halo {
+    0%, 100% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--lens-primary) 26%, transparent);
+    }
+    50% {
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--lens-primary) 12%, transparent);
+    }
+  }
+
+  .lens-step-current-badge {
+    animation: lens-step-halo 2.2s ease-in-out infinite;
+  }
+
+  .lens-step-row {
+    border-radius: 8px;
+    transition: background-color 140ms ease;
+  }
+  .lens-step-row:hover {
+    background: var(--lens-well);
+  }
+
+  .lens-chart-bar {
+    transition: opacity 150ms ease, filter 150ms ease;
+  }
+  .lens-chart-slice {
+    transition: stroke-width 160ms ease, opacity 150ms ease;
+    cursor: pointer;
+  }
+  .lens-chart-point {
+    transition: r 150ms ease, opacity 150ms ease;
+  }
+  .lens-chart-legend {
+    transition: opacity 150ms ease, color 150ms ease, transform 120ms ease;
+  }
+  .lens-chart-legend:hover {
+    opacity: 0.85;
+  }
+  .lens-chart-legend:active {
+    transform: scale(0.96);
+  }
+  .lens-chart-tooltip {
+    animation: lens-fade-in 120ms ease-out both;
+  }
+
+  @keyframes lens-check-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.55);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  .lens-range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    cursor: pointer;
+    outline: none;
+    margin: 8px 0 6px;
+    background: linear-gradient(
+      to right,
+      var(--lens-slider-thumb-color, var(--lens-primary)) 0%,
+      var(--lens-slider-thumb-color, var(--lens-primary)) var(--lens-slider-pct, 50%),
+      color-mix(in srgb, var(--lens-text) 10%, transparent) var(--lens-slider-pct, 50%),
+      color-mix(in srgb, var(--lens-text) 10%, transparent) 100%
+    );
+    transition: opacity 150ms ease;
+  }
+  .lens-range:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .lens-range::-webkit-slider-runnable-track {
+    height: 5px;
+    border-radius: 999px;
+    background: transparent;
+  }
+  .lens-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: var(--lens-bg);
+    border: 2.5px solid var(--lens-slider-thumb-color, var(--lens-primary));
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+    margin-top: -5.5px;
+    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 160ms ease;
+  }
+  .lens-range:hover:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.14);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--lens-primary) 16%, transparent), 0 1px 3px rgba(0, 0, 0, 0.14);
+  }
+  .lens-range:active:not(:disabled)::-webkit-slider-thumb,
+  .lens-range:focus-visible:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.18);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--lens-primary) 22%, transparent), 0 1px 3px rgba(0, 0, 0, 0.14);
+  }
+  .lens-range::-moz-range-track {
+    height: 5px;
+    border-radius: 999px;
+    background: transparent;
+  }
+  .lens-range::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    border-radius: 999px;
+    background: var(--lens-bg);
+    border: 2.5px solid var(--lens-slider-thumb-color, var(--lens-primary));
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 160ms ease;
+  }
+  .lens-range:hover:not(:disabled)::-moz-range-thumb {
+    transform: scale(1.14);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--lens-primary) 16%, transparent);
+  }
+  .lens-range:active:not(:disabled)::-moz-range-thumb,
+  .lens-range:focus-visible:not(:disabled)::-moz-range-thumb {
+    transform: scale(1.18);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--lens-primary) 22%, transparent);
+  }
+
+  .lens-checkbox-box {
+    width: 18px;
+    height: 18px;
+    border-radius: 6px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+  }
+  .lens-checkbox-box svg {
+    animation: lens-check-pop 150ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .lens-radio-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+  .lens-radio-dot > span {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    animation: lens-check-pop 150ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-modal-backdrop,
+    .lens-modal-dialog,
+    .lens-tab-panel,
+    .lens-detail-row,
+    .lens-chart-tooltip,
+    .lens-checkbox-box svg,
+    .lens-radio-dot > span,
+    .lens-step-current-badge {
+      animation: none !important;
+    }
+    .lens-btn,
+    .lens-pill-btn,
+    .lens-tab,
+    .lens-choice,
+    .lens-quiz-opt,
+    .lens-check,
+    .lens-input,
+    .lens-table-th,
+    .lens-table-row,
+    .lens-chevron,
+    .lens-card-interactive,
+    .lens-progress-fill,
+    .lens-chart-bar,
+    .lens-chart-slice,
+    .lens-chart-point,
+    .lens-chart-legend,
+    .lens-range,
+    .lens-range::-webkit-slider-thumb,
+    .lens-range::-moz-range-thumb,
+    .lens-checkbox-box,
+    .lens-radio-dot,
+    .lens-step-row {
+      transition: none !important;
+    }
+  }
+`
+
 export function buildOfficialThemeCss(
   theme?: LensThemePresetName,
   accentColor?: string,
 ): string {
+  const preset = resolveThemePreset(theme)
+  const validAccent =
+    accentColor && /^(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$/.test(accentColor.trim())
+      ? accentColor.trim()
+      : undefined
+  const sliderThumbLight = validAccent ?? preset.light.primary
+  const sliderThumbDark = validAccent ?? preset.dark.primary
+
   return `
+  ${LENS_INTERACTION_CSS}
+
   .lens {
     color-scheme: inherit;
     font-family: inherit;
-    font-size: ${typography.body.fontSize}px;
-    font-weight: ${typography.body.fontWeight};
-    line-height: 1.65;
+    font-size: ${typography.prose.fontSize}px;
+    font-weight: ${typography.prose.fontWeight};
+    line-height: ${typography.prose.lineHeight};
 ${buildThemeVariablesCss(theme, accentColor)}
     --a2ui-color-background: var(--lens-bg);
     --a2ui-color-surface: var(--lens-surface);
     --a2ui-color-on-background: var(--lens-text);
     --a2ui-color-on-surface: var(--lens-text);
-    --a2ui-color-input: var(--lens-well);
+    --a2ui-color-input: var(--lens-bg);
     --a2ui-color-on-input: var(--lens-text);
     --a2ui-color-primary: var(--lens-primary);
     --a2ui-color-on-primary: var(--lens-on-primary);
@@ -116,18 +493,18 @@ ${buildThemeVariablesCss(theme, accentColor)}
     --a2ui-spacing-m: 10px;
     --a2ui-spacing-l: 16px;
     --a2ui-spacing-xl: 24px;
-    --a2ui-column-gap: 14px;
+    --a2ui-column-gap: 16px;
     --a2ui-row-gap: 12px;
     --a2ui-border-radius: 10px;
-    --a2ui-font-size: ${typography.body.fontSize}px;
+    --a2ui-font-size: ${typography.prose.fontSize}px;
     --a2ui-font-size-xs: 12px;
     --a2ui-font-size-s: 13px;
     --a2ui-font-size-m: var(--a2ui-font-size);
     --a2ui-font-size-l: 16px;
     --a2ui-font-size-xl: 18px;
     --a2ui-font-size-2xl: 20px;
-    --a2ui-line-height-headings: 1.3;
-    --a2ui-line-height-body: 1.65;
+    --a2ui-line-height-headings: 1.35;
+    --a2ui-line-height-body: ${typography.prose.lineHeight};
     --a2ui-label-font-size: 13px;
     --a2ui-label-font-weight: 500;
     --a2ui-card-margin: 0;
@@ -145,9 +522,17 @@ ${buildThemeVariablesCss(theme, accentColor)}
     --a2ui-choicepicker-label-font-weight: 400;
     --a2ui-slider-margin: 0;
     --a2ui-slider-label-font-weight: 500;
+    --a2ui-slider-thumb-color: ${sliderThumbLight};
+    --a2ui-slider-track-color: transparent;
     --a2ui-tabs-border: 1px solid var(--lens-border);
     --a2ui-tabs-header-color: var(--lens-muted);
-    accent-color: var(--lens-primary);
+    accent-color: var(--a2ui-slider-thumb-color);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .lens {
+      --a2ui-slider-thumb-color: ${sliderThumbDark};
+    }
   }
 
   /* Nested Card recession: render inner cards as quiet recessed wells */
@@ -158,15 +543,25 @@ ${buildThemeVariablesCss(theme, accentColor)}
     --a2ui-card-border-radius: 10px;
   }
 
+  /* Strict width containment so inner SVGs/tables never blow out parent columns */
+  .lens,
+  .lens a2ui-basic-column,
+  .lens a2ui-basic-column > *,
+  .lens a2ui-basic-row > * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
   /* Layout depth gap decay */
   .lens a2ui-basic-column a2ui-basic-column {
     --a2ui-column-gap: 10px;
   }
 
   /* Balanced Stat-row grid */
-  .lens a2ui-basic-row:has(> [data-lens-stat]) {
+  .lens a2ui-basic-row:has([data-lens-stat]) {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
     gap: 10px;
   }
 
@@ -197,6 +592,46 @@ ${buildThemeVariablesCss(theme, accentColor)}
     min-width: 0;
   }
 
+  /* Crisp non-italic silver-gray captions inside Shadow DOM */
+  .lens a2ui-text,
+  .lens .a2ui-text-caption,
+  .lens [variant="caption"] {
+    font-style: normal;
+  }
+
+  /* Tactile interaction transitions for native A2UI controls */
+  .lens button,
+  .lens .a2ui-tab-button,
+  .lens .a2ui-chip,
+  .lens .a2ui-option-label,
+  .lens a2ui-button,
+  .lens a2ui-checkbox,
+  .lens a2ui-slider {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease, opacity 150ms ease;
+  }
+
+  .lens button:active:not(:disabled),
+  .lens .a2ui-tab-button:active:not(:disabled),
+  .lens .a2ui-chip:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+
+  .lens .a2ui-tab-button:hover:not(:disabled) {
+    color: var(--lens-text);
+    background: var(--lens-well);
+  }
+
+  .lens .a2ui-chip:hover:not(:disabled),
+  .lens .a2ui-option-label:hover {
+    border-color: color-mix(in srgb, var(--lens-primary) 45%, var(--lens-border));
+  }
+
+  .lens input,
+  .lens select,
+  .lens textarea {
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
+
   /* Quiet warm focus ring */
   .lens input:focus,
   .lens input:focus-visible,
@@ -207,6 +642,18 @@ ${buildThemeVariablesCss(theme, accentColor)}
     outline: none;
     border-color: var(--lens-primary);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--lens-primary) 16%, transparent);
+  }
+
+  .lens input[type="date"],
+  .lens input[type="time"],
+  .lens input[type="datetime-local"] {
+    cursor: pointer;
+  }
+
+  .lens input[type="date"]::-webkit-calendar-picker-indicator,
+  .lens input[type="time"]::-webkit-calendar-picker-indicator,
+  .lens input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
   }
 
   .lens button:focus-visible {
@@ -261,6 +708,17 @@ export function splitNumberUnit(raw: string | number): {
 }
 
 const SIGNED_NUMERIC_RE = /^[-+−]?\d[\d,]*(?:\.\d+)?%?$/
+
+/**
+ * Formats a raw numeric value for display inside Stat cards while cleaning IEEE 754 noise.
+ */
+export function formatStatNumber(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  const cleaned = Number(value.toPrecision(12))
+  const normalized = Object.is(cleaned, -0) ? 0 : cleaned
+  const maximumFractionDigits = normalized !== 0 && Math.abs(normalized) < 0.01 ? 4 : 2
+  return new Intl.NumberFormat('en-US', { maximumFractionDigits }).format(normalized)
+}
 
 /**
  * Escapes a CSV cell and neutralizes spreadsheet formula injection (=, +, -, @, tab, CR)

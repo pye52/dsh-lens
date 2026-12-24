@@ -1,5 +1,7 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { chartLayout } from '../src/client/cartesian.js'
+import { chartLayout, MultiSeriesChart } from '../src/client/cartesian.js'
 
 describe('图表布局', () => {
   for (const kind of ['line', 'bar'] as const) {
@@ -28,4 +30,24 @@ describe('图表布局', () => {
       })
     }
   }
+
+  it('MultiSeriesChart renders 1:1 pixel SVG without stretched viewBox', () => {
+    const html = renderToStaticMarkup(createElement(MultiSeriesChart, {
+      categories: ['Q1', 'Q2', 'Q3', 'Q4'],
+      series: [
+        { label: '营收', values: [1280, 1460, 1720, 2310], kind: 'bar' },
+        { label: '毛利率', values: [42.5, 45.8, 47.2, 44.3], kind: 'line', axis: 'right' },
+      ],
+      kind: 'bar',
+      unit: '万元',
+      unitRight: '%',
+      colors: { text: '#111', muted: '#777', border: '#eee', bg: '#fff' },
+      palette: ['#ff6b35', '#0d9488'],
+    }))
+    expect(html).not.toContain('viewBox="0 0 420 250"')
+    expect(html).toContain('width="640"')
+    expect(html).toContain('width:0;min-width:100%;overflow-x:auto')
+    expect(html).toContain('class="lens-chart-bar"')
+    expect(html).toContain('class="lens-chart-point"')
+  })
 })

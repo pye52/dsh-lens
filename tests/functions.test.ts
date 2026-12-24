@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateCalc, evaluateDynamicBoolean } from '../src/shared/functions.js'
+import { ComponentContext, GenericBinder } from '@a2ui/web_core'
+import { DynamicValueSchema } from '@a2ui/web_core/v1_0'
+import { z } from 'zod'
+import { evaluateCalc, evaluateDynamicBoolean, resolveDynamicValue } from '../src/shared/functions.js'
 import { createLensBasicCatalog, mountSurface } from '../src/client/official-adapter.js'
 import { applyA2UIMessage, createEmptySurfaceState } from '../src/shared/reducer.js'
 import { BASIC_CATALOG_ID, DATA_CATALOG_ID } from '../src/shared/types.js'
@@ -15,6 +18,9 @@ describe('bounded pure functions & reactive catalog', () => {
     expect(evaluateCalc('clamp(150, 0, 100)')).toBe(100)
     expect(evaluateCalc('min(8, 3, 5)')).toBe(3)
     expect(evaluateCalc('max(8, 3, 5)')).toBe(8)
+    expect(evaluateCalc('120*10*(1-19/100)')).toBe(972)
+    expect(evaluateCalc('120*10*(1-19/100)*12')).toBe(11664)
+    expect(evaluateCalc('0.1+0.2')).toBe(0.3)
   })
 
   it('rejects divide-by-zero, negative sqrt, invalid syntax, and oversized expressions', () => {
@@ -84,8 +90,33 @@ describe('bounded pure functions & reactive catalog', () => {
     })
     const mounted = mountSurface({ state, renderExtension: () => null, fallback: null, onSubmit() {} })
     expect(mounted?.surface).toBeDefined()
+    const statCtx = new ComponentContext(mounted!.surface, 'total', '/')
+    const binder = new GenericBinder(statCtx, z.object({ sourceId: z.string(), value: DynamicValueSchema.optional() }))
+    expect(binder.snapshot.value).toBe('$200')
     mounted!.surface.dataModel.set('/qty', 5)
     expect(mounted!.surface.dataModel.get('/qty')).toBe(5)
+    const updatedBinder = new GenericBinder(statCtx, z.object({ sourceId: z.string(), value: DynamicValueSchema.optional() }))
+    expect(updatedBinder.snapshot.value).toBe('$500')
+    binder.dispose()
+    updatedBinder.dispose()
     mounted!.processor.dispose()
+
+    const nativeExpr = {
+      '@call': 'formatCurrency',
+      args: {
+        currency: 'USD',
+        decimals: 2,
+        value: {
+          '@call': 'calc',
+          args: {
+            expr: 'price*qty*(1-off/100)',
+            price: { '@path': '/price' },
+            qty: { '@path': '/qty' },
+            off: { '@path': '/off' },
+          },
+        },
+      },
+    }
+    expect(resolveDynamicValue(nativeExpr, { price: 135, qty: 24, off: 15 })).toBe('$2,754.00')
   })
 })

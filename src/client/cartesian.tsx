@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { csvEscapeCell } from './theme.js'
+import { csvEscapeCell, formatStatNumber } from './theme.js'
 import { typography } from './typography.js'
 
 type Point = { label: string; value: number }
@@ -44,16 +44,21 @@ export function chartLayout(data: Point[], kind: Props['kind'], viewport: number
 }
 
 export function CartesianChart({ data, kind, colors, palette }: Props) {
+  const outerRef = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState(640)
   const [hover, setHover] = useState<number | null>(null)
   useLayoutEffect(() => {
-    const element = container.current
+    const element = outerRef.current
     if (!element) return
-    if (element.clientWidth > 0) setViewport(element.clientWidth)
+    const update = (raw: number) => {
+      const next = Math.max(240, Math.min(2000, Math.floor(raw)))
+      setViewport(prev => (Math.abs(prev - next) >= 2 ? next : prev))
+    }
+    if (element.clientWidth > 0) update(element.clientWidth)
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width > 0) setViewport(Math.floor(entry.contentRect.width))
+      if (entry.contentRect.width > 0) update(entry.contentRect.width)
     })
     observer.observe(element)
     return () => observer.disconnect()
@@ -70,8 +75,8 @@ export function CartesianChart({ data, kind, colors, palette }: Props) {
   const scroll = container.current?.scrollLeft ?? 0
   const tooltipX = Math.min(viewport - 4, Math.max(4, x(hover ?? 0) - scroll))
   return (
-    <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
-      <div ref={container} style={{ overflowX: 'auto' }} onScroll={() => setHover(null)}>
+    <div ref={outerRef} style={{ position: 'relative', width: '100%', minWidth: 0, maxWidth: '100%' }}>
+      <div ref={container} style={{ width: 0, minWidth: '100%', overflowX: 'auto' }} onScroll={() => setHover(null)}>
         <svg width={width} height={height} style={{ font, display: 'block', maxWidth: 'none', ...typography.tabular }}
           onMouseLeave={() => setHover(null)} onMouseMove={event => {
             const dx = event.clientX - event.currentTarget.getBoundingClientRect().left
@@ -80,45 +85,48 @@ export function CartesianChart({ data, kind, colors, palette }: Props) {
           }}>
           {ticks.map(tick => (
             <g key={tick}>
-              <text x={left - 10} y={y(tick)} dy="0.35em" fill={colors.muted} textAnchor="end">{tick}</text>
+              <text x={left - 10} y={y(tick)} dy="0.35em" fill={colors.muted} textAnchor="end" fontSize={11.5}>
+                {formatStatNumber(tick)}
+              </text>
               <line x1={left} x2={width - 8} y1={y(tick)} y2={y(tick)}
                 stroke={colors.border} strokeDasharray={tick === 0 ? undefined : '3 3'} />
             </g>
           ))}
           {active && hover !== null && (
-            <line x1={x(hover)} x2={x(hover)} y1={16} y2={bottom} stroke={colors.muted} strokeDasharray="3 3" />
+            <line x1={x(hover)} x2={x(hover)} y1={16} y2={bottom} stroke={colors.border} strokeDasharray="3 3" />
           )}
           {kind === 'line' && (
-            <polyline fill="none" stroke={palette[0]} strokeWidth={2.25} strokeLinejoin="round"
+            <polyline fill="none" stroke={palette[0]} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round"
               points={data.map((d, i) => [x(i), y(d.value)].join(',')).join(' ')} />
           )}
           {data.map((d, i) => (
             <g key={i}>
               {kind === 'line' ? (
-                <circle cx={x(i)} cy={y(d.value)} r={hover === i ? 5 : radius} fill={palette[0]} />
+                <circle className="lens-chart-point" cx={x(i)} cy={y(d.value)} r={hover === i ? 5.5 : radius + 1} fill={palette[0]} stroke={colors.bg} strokeWidth={2} />
               ) : (
-                <rect x={x(i) - bar / 2} y={Math.min(y(0), y(d.value))} width={bar}
-                  height={Math.abs(y(0) - y(d.value))} rx={3}
-                  fill={palette[i % palette.length]} opacity={!active || hover === i ? 1 : 0.55} />
+                <rect className="lens-chart-bar" x={x(i) - bar / 2} y={Math.min(y(0), y(d.value))} width={bar}
+                  height={Math.abs(y(0) - y(d.value))} rx={4}
+                  fill={palette[i % palette.length]} opacity={!active || hover === i ? 1 : 0.42} />
               )}
               {kind === 'bar' && pitch >= String(d.value).length * 8 + 10 && (
-                <text x={x(i)} y={y(d.value) + (d.value < 0 ? 13 : -5)} textAnchor="middle" fill={colors.text}>
-                  {d.value}
+                <text x={x(i)} y={y(d.value) + (d.value < 0 ? 13 : -5)} textAnchor="middle" fill={colors.text} fontSize={11.5}>
+                  {formatStatNumber(d.value)}
                 </text>
               )}
-              {shown[i] && <text x={x(i)} y={height - 10} textAnchor="middle" fill={colors.muted}>{shown[i]}</text>}
+              {shown[i] && <text x={x(i)} y={height - 10} textAnchor="middle" fill={colors.muted} fontSize={11.5}>{shown[i]}</text>}
             </g>
           ))}
         </svg>
       </div>
       {active && (
-        <div role="tooltip" style={{
+        <div className="lens-chart-tooltip" role="tooltip" style={{
           position: 'absolute', top: y(active.value) < 56 ? 62 : 4, left: tooltipX,
           transform: 'translateX(-' + tooltipX / viewport * 100 + '%)',
           width: 'max-content', maxWidth: '90%', boxSizing: 'border-box', pointerEvents: 'none', overflowWrap: 'anywhere',
-          font, padding: '6px 10px', borderRadius: 6, background: colors.bg, color: colors.text,
-          border: '1px solid ' + colors.border, ...typography.tabular,
-        }}>{active.label} · <strong>{active.value}</strong></div>
+          font, padding: '7px 11px', borderRadius: 8, background: colors.bg, color: colors.text,
+          border: '1px solid ' + colors.border, boxShadow: '0 4px 16px rgba(15, 23, 42, 0.08)',
+          ...typography.tabular,
+        }}>{active.label} · <strong>{formatStatNumber(active.value)}</strong></div>
       )}
     </div>
   )
@@ -161,12 +169,31 @@ export const MultiSeriesChart: React.FC<{
   stacked?: boolean
   unit?: string
   unitRight?: string
-  colors: { text: string; muted: string; border: string; bg: string }
+  colors: { text: string; muted: string; border: string; bg: string; well?: string }
   palette: readonly string[]
 }> = ({ categories, series, kind, stacked = false, unit, unitRight, colors, palette }) => {
+  const outerRef = useRef<HTMLDivElement>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [viewport, setViewport] = useState(640)
   const [hidden, setHidden] = useState<Set<number>>(() => new Set())
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const visible = series.map((s, idx) => ({ s, idx })).filter(({ idx }) => !hidden.has(idx))
+
+  useLayoutEffect(() => {
+    const el = outerRef.current
+    if (!el) return
+    const update = (raw: number) => {
+      const next = Math.max(240, Math.min(2000, Math.floor(raw)))
+      setViewport(prev => (Math.abs(prev - next) >= 2 ? next : prev))
+    }
+    if (el.clientWidth > 0) update(el.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) update(entry.contentRect.width)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   const toggleSeries = (idx: number) => {
     setHidden(prev => {
@@ -190,6 +217,7 @@ export const MultiSeriesChart: React.FC<{
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12 }}>
             {series.map((s, i) => (
               <button
+                className="lens-chart-legend"
                 key={i}
                 type="button"
                 onClick={() => toggleSeries(i)}
@@ -213,7 +241,7 @@ export const MultiSeriesChart: React.FC<{
               <div style={{ display: 'flex', height: 14, borderRadius: 4, overflow: 'hidden', background: 'rgba(128,128,128,0.12)' }}>
                 {visible.map(({ s, idx }) => {
                   const v = typeof s.values[i] === 'number' ? Math.max(0, s.values[i]!) : 0
-                  return <div key={idx} style={{ width: `${(v / scaleMax) * 100}%`, background: palette[idx % palette.length] }} title={`${s.label ?? ''}: ${v}`} />
+                  return <div className="lens-progress-fill" key={idx} style={{ width: `${(v / scaleMax) * 100}%`, background: palette[idx % palette.length] }} title={`${s.label ?? ''}: ${v}`} />
                 })}
               </div>
             ) : (
@@ -222,14 +250,16 @@ export const MultiSeriesChart: React.FC<{
                   const v = typeof s.values[i] === 'number' ? Math.max(0, s.values[i]!) : 0
                   return (
                     <div key={idx} style={{ height: visible.length > 1 ? 8 : 14, borderRadius: 4, background: 'rgba(128,128,128,0.10)', overflow: 'hidden' }}>
-                      <div style={{ width: `${(v / scaleMax) * 100}%`, height: '100%', borderRadius: 4, background: palette[idx % palette.length] }} />
+                      <div className="lens-progress-fill" style={{ width: `${(v / scaleMax) * 100}%`, height: '100%', borderRadius: 4, background: palette[idx % palette.length] }} />
                     </div>
                   )
                 })}
               </div>
             )}
             <span style={{ fontSize: 12, color: colors.muted }}>
-              {stacked ? totals[i] : visible.map(({ s }) => s.values[i] ?? '—').join(' / ')}{unit ? ` ${unit}` : ''}
+              {stacked
+                ? formatStatNumber(totals[i])
+                : visible.map(({ s }) => (typeof s.values[i] === 'number' ? formatStatNumber(s.values[i]!) : '—')).join(' / ')}{unit ? ` ${unit}` : ''}
             </span>
           </div>
         ))}
@@ -248,11 +278,13 @@ export const MultiSeriesChart: React.FC<{
   const rightVals = rightSeries.flatMap(({ s }) => s.values.filter((v): v is number => typeof v === 'number'))
   const rightScale = rightVals.length ? niceTicks(rightVals) : null
 
-  const width = Math.max(420, categories.length * 64)
-  const height = 250
-  const leftPad = 48
-  const rightPad = rightScale ? 48 : 16
-  const topPad = 18
+  const maxLeftTickLen = Math.max(...leftScale.ticks.map(t => formatStatNumber(t).length))
+  const maxRightTickLen = rightScale ? Math.max(...rightScale.ticks.map(t => formatStatNumber(t).length)) : 0
+  const leftPad = Math.max(44, maxLeftTickLen * 7 + 16)
+  const rightPad = rightScale ? Math.max(44, maxRightTickLen * 7 + 16) : 18
+  const width = Math.max(viewport, categories.length * 72)
+  const height = Math.round(Math.min(280, Math.max(210, viewport * 0.34)))
+  const topPad = 16
   const bottom = height - 30
   const innerW = width - leftPad - rightPad
   const count = Math.max(1, categories.length)
@@ -266,27 +298,31 @@ export const MultiSeriesChart: React.FC<{
   }
 
   const barSeries = leftSeries.filter(({ s }) => (s.kind ?? kind) === 'bar')
-  const barGroupW = Math.min(48, stepX * 0.68)
+  const barGroupW = Math.min(44, stepX * 0.48)
   const singleBarW = stacked ? barGroupW : barGroupW / Math.max(1, barSeries.length)
+  const scrollLeft = containerRef.current?.scrollLeft ?? 0
+  const rawTooltipX = hoverIdx !== null ? xCenter(hoverIdx) - scrollLeft : 0
+  const tooltipX = Math.min(Math.max(8, viewport - 8), Math.max(8, rawTooltipX))
 
   return (
-    <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
+    <div ref={outerRef} style={{ position: 'relative', width: '100%', minWidth: 0, maxWidth: '100%' }}>
       {(series.length > 1 || unit || unitRight) && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6, fontSize: 12 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 12 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
             {series.map((s, i) => (
               <button
+                className="lens-chart-legend"
                 key={i}
                 type="button"
                 onClick={() => toggleSeries(i)}
                 style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 5,
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
                   border: 'none', background: 'none', padding: 0, cursor: 'pointer',
                   color: hidden.has(i) ? colors.muted : colors.text,
-                  opacity: hidden.has(i) ? 0.45 : 1, fontSize: 12,
+                  opacity: hidden.has(i) ? 0.42 : 1, fontSize: 12, fontWeight: 500,
                 }}
               >
-                <span style={{ width: 10, height: (s.kind ?? kind) === 'line' ? 3 : 9, borderRadius: 2, background: palette[i % palette.length] }} />
+                <span style={{ width: 9, height: (s.kind ?? kind) === 'line' ? 3 : 9, borderRadius: 2, background: palette[i % palette.length] }} />
                 <span>{s.label ?? `Series ${i + 1}`}</span>
               </button>
             ))}
@@ -296,23 +332,42 @@ export const MultiSeriesChart: React.FC<{
           </span>
         </div>
       )}
-      <div style={{ overflowX: 'auto' }}>
+      <div ref={containerRef} style={{ width: 0, minWidth: '100%', overflowX: 'auto' }} onScroll={() => setHoverIdx(null)}>
         <svg
-          viewBox={`0 0 ${width} ${height}`}
-          style={{ width: '100%', minWidth: Math.min(width, 320), height: 'auto', display: 'block', font, ...typography.tabular }}
+          width={width}
+          height={height}
+          style={{ display: 'block', maxWidth: 'none', font, ...typography.tabular }}
           onMouseLeave={() => setHoverIdx(null)}
+          onMouseMove={event => {
+            const dx = event.clientX - event.currentTarget.getBoundingClientRect().left
+            const idx = Math.floor((dx - leftPad) / stepX)
+            setHoverIdx(dx >= leftPad && dx <= width - rightPad && idx >= 0 && idx < categories.length ? idx : null)
+          }}
         >
           {leftScale.ticks.map((tick, ti) => (
             <g key={tick}>
-              <text x={leftPad - 8} y={yLeft(tick)} dy="0.35em" textAnchor="end" fill={colors.muted}>{tick}</text>
+              <text x={leftPad - 10} y={yLeft(tick)} dy="0.35em" textAnchor="end" fill={colors.muted} fontSize={11.5}>
+                {formatStatNumber(tick)}
+              </text>
               <line x1={leftPad} x2={width - rightPad} y1={yLeft(tick)} y2={yLeft(tick)} stroke={colors.border} strokeDasharray={tick === 0 ? undefined : '3 3'} />
               {rightScale && rightScale.ticks[ti] !== undefined && (
-                <text x={width - rightPad + 8} y={yRight(rightScale.ticks[ti])} dy="0.35em" textAnchor="start" fill={colors.muted}>
-                  {rightScale.ticks[ti]}
+                <text x={width - rightPad + 10} y={yRight(rightScale.ticks[ti])} dy="0.35em" textAnchor="start" fill={colors.muted} fontSize={11.5}>
+                  {formatStatNumber(rightScale.ticks[ti])}
                 </text>
               )}
             </g>
           ))}
+
+          {hoverIdx !== null && (
+            <line
+              x1={xCenter(hoverIdx)}
+              x2={xCenter(hoverIdx)}
+              y1={topPad}
+              y2={bottom}
+              stroke={colors.border}
+              strokeDasharray="3 3"
+            />
+          )}
 
           {/* Stacked or grouped bars */}
           {categories.map((_, ci) => {
@@ -327,30 +382,30 @@ export const MultiSeriesChart: React.FC<{
                 const y1 = yLeft(stackPos)
                 return (
                   <rect
+                    className="lens-chart-bar"
                     key={`${idx}-${ci}`}
                     x={xCenter(ci) - barGroupW / 2}
                     y={Math.min(y0, y1)}
                     width={barGroupW}
                     height={Math.abs(y0 - y1)}
-                    rx={2}
+                    rx={4}
                     fill={color}
-                    opacity={hoverIdx === null || hoverIdx === ci ? 1 : 0.55}
-                    onMouseEnter={() => setHoverIdx(ci)}
+                    opacity={hoverIdx === null || hoverIdx === ci ? 1 : 0.42}
                   />
                 )
               }
               const bx = xCenter(ci) - barGroupW / 2 + bi * singleBarW
               return (
                 <rect
+                  className="lens-chart-bar"
                   key={`${idx}-${ci}`}
                   x={bx}
                   y={Math.min(yLeft(0), yLeft(raw))}
-                  width={Math.max(2, singleBarW - 2)}
+                  width={Math.max(4, singleBarW - (barSeries.length > 1 ? 3 : 0))}
                   height={Math.abs(yLeft(0) - yLeft(raw))}
-                  rx={2}
+                  rx={4}
                   fill={color}
-                  opacity={hoverIdx === null || hoverIdx === ci ? 1 : 0.55}
-                  onMouseEnter={() => setHoverIdx(ci)}
+                  opacity={hoverIdx === null || hoverIdx === ci ? 1 : 0.42}
                 />
               )
             })
@@ -377,15 +432,17 @@ export const MultiSeriesChart: React.FC<{
                       points={`${pts[0].x},${yFn(0)} ${linePath} ${pts[pts.length - 1].x},${yFn(0)}`}
                     />
                   )}
-                  <polyline fill="none" stroke={color} strokeWidth={2.25} strokeLinejoin="round" points={linePath} />
+                  <polyline fill="none" stroke={color} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" points={linePath} />
                   {pts.map(p => (
                     <circle
+                      className="lens-chart-point"
                       key={p.i}
                       cx={p.x}
                       cy={p.y}
-                      r={hoverIdx === p.i ? 5 : 3.2}
+                      r={hoverIdx === p.i ? 5.5 : 3.5}
                       fill={color}
-                      onMouseEnter={() => setHoverIdx(p.i)}
+                      stroke={colors.bg}
+                      strokeWidth={2}
                     />
                   ))}
                 </g>
@@ -398,8 +455,9 @@ export const MultiSeriesChart: React.FC<{
               x={xCenter(i)}
               y={height - 10}
               textAnchor="middle"
-              fill={colors.muted}
-              onMouseEnter={() => setHoverIdx(i)}
+              fill={hoverIdx === i ? colors.text : colors.muted}
+              fontSize={12}
+              fontWeight={hoverIdx === i ? 500 : 400}
             >
               {cat.length > 10 ? cat.slice(0, 9) + '…' : cat}
             </text>
@@ -408,23 +466,39 @@ export const MultiSeriesChart: React.FC<{
       </div>
       {hoverIdx !== null && categories[hoverIdx] !== undefined && (
         <div
+          className="lens-chart-tooltip"
           role="tooltip"
           style={{
-            position: 'absolute', top: 28, right: 8,
-            pointerEvents: 'none', fontSize: 12, padding: '6px 10px',
-            borderRadius: 8, background: colors.bg, color: colors.text,
-            border: `1px solid ${colors.border}`, boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
+            position: 'absolute',
+            top: 32,
+            left: tooltipX,
+            transform: `translateX(-${Math.round((tooltipX / Math.max(1, viewport)) * 100)}%)`,
+            width: 'max-content',
+            maxWidth: '90%',
+            boxSizing: 'border-box',
+            pointerEvents: 'none',
+            fontSize: 12,
+            padding: '8px 12px',
+            borderRadius: 8,
+            background: colors.bg,
+            color: colors.text,
+            border: `1px solid ${colors.border}`,
+            boxShadow: '0 4px 16px rgba(15, 23, 42, 0.08)',
             ...typography.tabular,
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 3 }}>{categories[hoverIdx]}</div>
-          {visible.map(({ s, idx }) => (
-            <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 8, height: 8, borderRadius: 2, background: palette[idx % palette.length] }} />
-              <span>{s.label ?? `Series ${idx + 1}`}:</span>
-              <strong>{s.values[hoverIdx] ?? '—'}{s.axis === 'right' ? unitRight ?? '' : unit ?? ''}</strong>
-            </div>
-          ))}
+          <div style={{ fontWeight: 600, marginBottom: 4, color: colors.text }}>{categories[hoverIdx]}</div>
+          {visible.map(({ s, idx }) => {
+            const raw = s.values[hoverIdx]
+            const valText = typeof raw === 'number' ? formatStatNumber(raw) : '—'
+            return (
+              <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 7, lineHeight: 1.6 }}>
+                <span style={{ width: 7, height: 7, borderRadius: 2, background: palette[idx % palette.length], flexShrink: 0 }} />
+                <span style={{ color: colors.muted }}>{s.label ?? `Series ${idx + 1}`}:</span>
+                <strong style={{ marginLeft: 'auto', paddingLeft: 8 }}>{valText}{s.axis === 'right' ? unitRight ?? '' : unit ?? ''}</strong>
+              </div>
+            )
+          })}
         </div>
       )}
     </div>
