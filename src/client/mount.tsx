@@ -169,7 +169,7 @@ export function LensCardSection({
   const collapsed = !waiting && lens.override?.mode === 'collapse'
   const count = lens.override?.originalCharCount ?? originalText.length
   const hideText = waiting
-    ? findUiHint(originalText) !== null
+    ? !mainStreaming && findUiHint(originalText) !== null
     : collapsed && !showOriginal
   return (
     <LensErrorBoundary fallback={renderOriginal(false)}>
@@ -189,6 +189,7 @@ export function LensCardSection({
             <span>{lens.override?.leadText}</span>
             {collapsed && originalText && (
               <button
+                className="lens-pill-btn"
                 type="button"
                 onClick={() => setShowOriginal(value => !value)}
                 style={{

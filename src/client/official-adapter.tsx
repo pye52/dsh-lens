@@ -554,7 +554,7 @@ export function OfficialAdapter(props: OfficialProps) {
         version: '1.0',
         updateComponents: { surfaceId: sid, components },
       })
-      if (Object.keys(built.message.createSurface.dataModel).length > 0 && props.state.final) {
+      if (Object.keys(built.message.createSurface.dataModel).length > 0) {
         holder.processor.processMessagesWithErrors({
           version: '1.0',
           updateDataModel: {

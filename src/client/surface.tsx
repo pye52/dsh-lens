@@ -84,12 +84,32 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({
   const snap = store.getSnapshot()
 
   if (!snap.rootId) {
+    if (mainStreaming) {
+      return (
+        <div
+          className="dsh-lens-surface"
+          data-lens-theme={theme ?? 'oxide'}
+          data-lens-drafting="true"
+          role="status"
+          aria-label={t('surface.drafting')}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 12,
+            color: cssVar.muted,
+            ...themeVars,
+          }}
+        >
+          <style>{LENS_MOTION_CSS}</style>
+          <span className="dsh-lens-status-dot" aria-hidden="true" />
+          <span>{t('surface.drafting')}</span>
+        </div>
+      )
+    }
     return (
       <div className="dsh-lens-surface" data-lens-theme={theme ?? 'oxide'} style={themeVars}>
-        <LensSkeleton
-          hint={hint}
-          statusLabel={mainStreaming ? t('surface.drafting') : t('surface.building')}
-        />
+        <LensSkeleton hint={hint} statusLabel={t('surface.building')} />
       </div>
     )
   }

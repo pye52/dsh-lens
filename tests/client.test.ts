@@ -526,6 +526,20 @@ describe('theme, richtext, skeleton & upgraded components', () => {
     expect(cardHtml).not.toContain('--dsw-alias-')
   })
 
+  it('keeps stripped live prose visible and shows compact drafting status while main model streams', () => {
+    const html = renderToStaticMarkup(createElement(LensCardSection, {
+      lens: { turn: 1, step: 1, phase: 'streaming', hint: 'table' },
+      originalText: '<!--ui:table-->\n实时流式内容',
+      mainStreaming: true,
+      renderOriginal: hidden => hidden ? null : '实时流式内容',
+      onFollowup() {},
+    }))
+    expect(html).toContain('实时流式内容')
+    expect(html).toContain('data-lens-drafting="true"')
+    expect(html).toMatch(/正在整理回复内容…|Drafting response…/)
+    expect(html).not.toContain('data-lens-skeleton=')
+  })
+
   it('evaluates nested calc+formatCurrency in LensStat without [object Object] or vertical flex stretch', () => {
     const state = createEmptySurfaceState('stat-calc')
     applyA2UIMessage(state, {

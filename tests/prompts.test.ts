@@ -93,6 +93,7 @@ describe('prompts & skills', () => {
     const skill = readFileSync(skillPath, 'utf8')
     expect(skill).toContain('No decorative accent-stripe cards')
     expect(skill).toContain('Text` (`variant: "caption"`)')
+    expect(skill).toContain('variant: "h2"')
   })
 
   it('keeps single-submission actions separate from external confirmation', () => {
@@ -141,7 +142,13 @@ describe('prompts & skills', () => {
     const tableScoped = buildSidecarSystemPrompt({ hint: 'table', skillMode: 'full' })
     expect(tableScoped).toContain('Column')
     expect(tableScoped).toContain('## Reference Example (table)')
+    expect(tableScoped).toContain('"updateComponents"')
     expect(tableScoped.length).toBeLessThan(full.length)
+
+    expect(full).toContain('## Reference Example (auto)')
+    const autoExampleSection = full.slice(full.indexOf('## Reference Example (auto)'))
+    expect(autoExampleSection).toContain('"createSurface"')
+    expect(autoExampleSection).toContain('"updateComponents"')
 
     const cardsScoped = buildSidecarSystemPrompt({ hint: 'cards', skillMode: 'full' })
     expect(cardsScoped).toContain('Column')

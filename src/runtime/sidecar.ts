@@ -12,6 +12,7 @@ import type {
 } from '../shared/types.js'
 import { buildOfficialMessage } from '../shared/official.js'
 import { buildSidecarSystemPrompt } from './prompts.js'
+import { IncrementalLineExtractor } from './stream-parser.js'
 
 export interface SidecarLlmClient {
   streamText(params: {
@@ -129,24 +130,28 @@ export class LensSidecar {
 
       let lineBuffer = ''
       let gotMeta = false
+      const extractor = new IncrementalLineExtractor()
 
-      const processLine = (rawLine: string): { chunk?: SidecarOutputChunk; stop?: boolean } => {
+      const processLine = (
+        rawLine: string,
+        streamedState?: { hasEmitted: boolean; emittedIds: ReadonlySet<string> },
+      ): { chunks: SidecarOutputChunk[]; stop?: boolean } => {
         const line = rawLine.trim()
-        if (!line || line.startsWith('```')) return {}
+        if (!line || line.startsWith('```')) return { chunks: [] }
 
         const parsed = safeParseJson(line)
         input.diagnostics?.jsonLine(parsed !== undefined)
-        if (parsed === undefined) return {}
+        if (parsed === undefined) return { chunks: [] }
 
         if (!gotMeta) {
           const meta = validateSidecarMeta(parsed)
           if (meta) {
             gotMeta = true
-            return { chunk: { kind: 'meta', meta }, stop: !meta.shouldRender }
+            return { chunks: [{ kind: 'meta', meta }], stop: !meta.shouldRender }
           }
         }
 
-        if (!gotMeta) return {}
+        if (!gotMeta) return { chunks: [] }
         const msg = validateA2UIMessage(parsed)
         if (!msg && isRecord(parsed) && ('createSurface' in parsed || 'updateComponents' in parsed)) {
           const rawComps = isRecord(parsed)
@@ -197,9 +202,46 @@ export class LensSidecar {
           const surfaceId = extractSurfaceId(outMsg)
           capture.emittedSurfaceId ??= surfaceId
           capture.pending.push(outMsg)
-          return { chunk: { kind: 'a2ui', surfaceId, message: outMsg } }
+
+          if (!streamedState?.hasEmitted) {
+            return { chunks: [{ kind: 'a2ui', surfaceId, message: outMsg }] }
+          }
+
+          const reconciliation: SidecarOutputChunk[] = []
+          if (Array.isArray(msgComps)) {
+            const remaining = msgComps.filter(c => !streamedState.emittedIds.has(c.id))
+            if (remaining.length > 0) {
+              reconciliation.push({
+                kind: 'a2ui',
+                surfaceId,
+                message: {
+                  version: '1.0',
+                  updateComponents: { surfaceId, components: remaining },
+                },
+              })
+            }
+          }
+          if (
+            'createSurface' in outMsg &&
+            outMsg.createSurface.dataModel &&
+            Object.keys(outMsg.createSurface.dataModel).length > 0
+          ) {
+            reconciliation.push({
+              kind: 'a2ui',
+              surfaceId,
+              message: {
+                version: '1.0',
+                updateDataModel: {
+                  surfaceId,
+                  path: '/',
+                  value: outMsg.createSurface.dataModel,
+                },
+              },
+            })
+          }
+          return { chunks: reconciliation }
         }
-        return {}
+        return { chunks: [] }
       }
 
       for await (const chunk of stream) {
@@ -211,17 +253,36 @@ export class LensSidecar {
           const line = lineBuffer.slice(0, nl)
           lineBuffer = lineBuffer.slice(nl + 1)
           nl = lineBuffer.indexOf('\n')
-          const res = processLine(line)
-          if (res.chunk) yield res.chunk
+          const streamedState = extractor.hasEmitted
+            ? { hasEmitted: true, emittedIds: new Set(extractor.emittedComponentIds) }
+            : undefined
+          const res = processLine(line, streamedState)
+          extractor.reset()
+          for (const outChunk of res.chunks) yield outChunk
           if (res.stop) return
+        }
+        if (gotMeta && !input.updateOnly && lineBuffer.length > 0) {
+          const partials = extractor.feed(lineBuffer)
+          for (let partialMsg of partials) {
+            if (forceSurfaceId && extractSurfaceId(partialMsg) !== forceSurfaceId) {
+              partialMsg = rewriteSurfaceId(partialMsg, forceSurfaceId)
+            }
+            const surfaceId = extractSurfaceId(partialMsg)
+            capture.emittedSurfaceId ??= surfaceId
+            yield { kind: 'a2ui', surfaceId, message: partialMsg }
+          }
         }
       }
 
       if (input.signal.aborted) return
       const tail = lineBuffer.trim()
       if (tail) {
-        const res = processLine(tail)
-        if (res.chunk) yield res.chunk
+        const streamedState = extractor.hasEmitted
+          ? { hasEmitted: true, emittedIds: new Set(extractor.emittedComponentIds) }
+          : undefined
+        const res = processLine(tail, streamedState)
+        extractor.reset()
+        for (const outChunk of res.chunks) yield outChunk
       }
 
       if (input.signal.aborted) return

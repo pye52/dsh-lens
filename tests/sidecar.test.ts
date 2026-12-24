@@ -323,4 +323,52 @@ describe('LensSidecar', () => {
     expect((seen[1].repairError as { detail: string }).detail).toContain('stat-req')
     expect(out.at(-1)).toMatchObject({ kind: 'a2ui', surfaceId: 'id_check' })
   })
+
+  it('streams intra-line components incrementally and reconciles dataModel on line end', async () => {
+    const fullLine = JSON.stringify({
+      createSurface: {
+        surfaceId: 'tok_stream',
+        catalogId: MVP_CATALOG_ID,
+        components: [
+          { id: 'root', component: 'Column', children: ['head', 'body'] },
+          { id: 'head', component: 'Text', text: { '@path': '/title' } },
+          { id: 'body', component: 'Text', text: 'Details' },
+        ],
+        dataModel: { title: 'Live Title' },
+      },
+    })
+
+    const sidecar = new LensSidecar(
+      {
+        async *streamText() {
+          yield '{"type":"meta","shouldRender":true,"mode":"collapse","leadText":"Streaming"}\n'
+          for (let i = 0; i < fullLine.length; i += 24) {
+            yield fullLine.slice(i, i + 24)
+          }
+        },
+      },
+      { ...DEFAULT_LENS_CONFIG, sidecarRepair: false },
+    )
+
+    const out = await Array.fromAsync(
+      sidecar.transform({
+        userQuery: 'Show report',
+        assistantText: 'Report body',
+        hint: 'auto',
+        signal: new AbortController().signal,
+      }),
+    )
+
+    expect(out[0]).toMatchObject({ kind: 'meta' })
+    const a2ui = out.slice(1).map(c => (c.kind === 'a2ui' ? c.message : null))
+    expect(a2ui.length).toBeGreaterThanOrEqual(4)
+    expect(a2ui[0]).toMatchObject({ createSurface: { surfaceId: 'tok_stream', components: [{ id: 'root' }] } })
+    expect(a2ui.some(m => m && 'updateComponents' in m && m.updateComponents.components.some(c => c.id === 'head'))).toBe(true)
+    expect(a2ui.some(m => m && 'updateComponents' in m && m.updateComponents.components.some(c => c.id === 'body'))).toBe(true)
+    expect(a2ui.at(-1)).toMatchObject({ updateDataModel: { surfaceId: 'tok_stream', path: '/', value: { title: 'Live Title' } } })
+
+    const snap = sidecar.snapshot('tok_stream')
+    expect(snap.snapshot?.createSurface.components).toHaveLength(3)
+    expect(snap.snapshot?.createSurface.dataModel).toEqual({ title: 'Live Title' })
+  })
 })

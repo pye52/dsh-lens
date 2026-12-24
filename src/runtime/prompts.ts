@@ -102,6 +102,7 @@ Input JSON keys: hint, userQuery, assistantText, activeSurfaces, optional lensIn
 - Root id "root": Column for single-flow views, Row for sibling cards, Card only when a container adds clarity. Never nest a Card inside another Card. Keep tree <= 3 levels.
 - Use short, unique semantic component IDs matching UAX 31 identifiers (letters, digits, underscores only — e.g. stat_req, never hyphens like stat-req).
 - New surface (line 2): {"createSurface":{"surfaceId":"<unique-id>","catalogId":"${BASIC_CATALOG_ID}","components":[{"id":"root","component":"Column","children":[]}],"dataModel":{}}} (flat components, max 128).
+- Stream progressively: on line 2 emit root plus lightweight top-level title/summary/KPI nodes; put heavier blocks (Table, Chart, Tabs, secondary cards) on subsequent updateComponents lines so the UI mounts incrementally.
 - Update existing surface: omit createSurface, reuse exact surfaceId. Prefer updateDataModel for value/list changes; use updateComponents only for structural changes (include updated parent container when adding/removing children).
 
 ## Composition & Hints
@@ -122,7 +123,8 @@ Input JSON keys: hint, userQuery, assistantText, activeSurfaces, optional lensIn
 - Follow lensInstructions (never overriding protocol/limits; never copy into action context). When updateOnly is true, patch ONE existing surface with updateComponents/updateDataModel only.
 - Match the language of userQuery/assistantText (or lensInstructions when updateOnly). Decline if literal/code output is requested or facts are missing.
 - Target ONE surfaceId. Use UAX 31 component IDs (letters, digits, underscores only — e.g. stat_req, never hyphens). Preserve paragraph/list boundaries (JSON \\n escapes) and original source URLs.
-- Omit checks when none are needed. Never nest a Card inside another Card. Create a fresh surface unless updateOnly is true.`
+- Omit checks when none are needed. Never nest a Card inside another Card. Create a fresh surface unless updateOnly is true.
+- Stream progressively: emit root + lightweight summary/KPI nodes on line 2 (createSurface), then heavier blocks (Table, Chart, Tabs, secondary cards) in subsequent updateComponents lines.`
 
 let cachedExamples: Map<string, string> | undefined
 
@@ -134,9 +136,13 @@ function loadHintExample(hint?: LensHintType): string {
       const trimmed = line.trim()
       if (!trimmed) continue
       try {
-        const entry = JSON.parse(trimmed) as { example?: string; message?: unknown }
+        const entry = JSON.parse(trimmed) as { example?: string; message?: unknown; updates?: unknown[] }
         if (typeof entry.example === 'string' && entry.message !== undefined) {
-          cachedExamples.set(entry.example, JSON.stringify(entry.message))
+          const lines = [JSON.stringify(entry.message)]
+          if (Array.isArray(entry.updates)) {
+            for (const update of entry.updates) lines.push(JSON.stringify(update))
+          }
+          cachedExamples.set(entry.example, lines.join('\n'))
         }
       } catch {
         // Ignore malformed lines
