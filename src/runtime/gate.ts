@@ -80,7 +80,7 @@ export class StreamLensGate {
 
     const parsed = parseUiHintPrefix(this.probeBuffer)
     if (parsed) {
-      this.intercept(parsed.rest, parsed.hint)
+      this.intercept(this.probeBuffer, parsed.hint)
       return
     }
 

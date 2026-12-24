@@ -1,7 +1,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
-import type { LlmRuntime, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { Agent, AssistantStreamFrame, ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { ConfigureCall, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type {
   PluginRecordMap,
   Session,
@@ -10,7 +10,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { parseUiHintPrefix, validateLensSurfaceEvent } from '../shared/schema.js'
+import { findUiHint, validateLensSurfaceEvent } from '../shared/schema.js'
 import {
   type A2UIMessage,
   DEFAULT_LENS_CONFIG,
@@ -18,14 +18,16 @@ import {
   type LensConfig,
   type LensEventType,
   type LensDisplayOverrideEvent,
+  type LensPromptMode,
+  type LensSkillMode,
   type LensStatusEvent,
   type LensSurfaceEvent,
+  type LensThemePresetName,
 } from '../shared/types.js'
-import { presentedImageTurn, requestsLiteralOutput, structuredHint } from './structured.js'
 import { StreamLensGate } from './gate.js'
 import { startDiagnostics } from './logger.js'
 import { splitLensInput } from './instructions.js'
-import { MAIN_AGENT_LENS_PROMPT } from './prompts.js'
+import { buildMainAgentPrompt } from './prompts.js'
 import { LensSidecar, type SidecarLlmClient } from './sidecar.js'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -42,7 +44,13 @@ export const inject = ['systemPrompt', 'agents', 'sessions', 'llm'] as const
 
 export const Config = Schema.object({
   renderer: Schema.union(['official-shadow', 'native-light']).default(DEFAULT_LENS_CONFIG.renderer),
+  theme: Schema.union(['oxide', 'blue', 'neutral']).default('oxide').volatile(),
+  accentColor: Schema.string().default('').volatile(),
   generationEnabled: Schema.boolean().default(true).volatile(),
+  promptMode: Schema.union(['full', 'minimal', 'strict', 'off']).default('full').volatile(),
+  skillMode: Schema.union(['full', 'compact']).default('full').volatile(),
+  customPrompt: Schema.string().default('').volatile(),
+  sidecarRepair: Schema.boolean().default(true),
   enabled: Schema.boolean().default(DEFAULT_LENS_CONFIG.enabled),
   fallbackTimeoutMs: Schema.number().min(1000).default(DEFAULT_LENS_CONFIG.fallbackTimeoutMs),
   probeMaxChars: Schema.number().min(8).default(DEFAULT_LENS_CONFIG.probeMaxChars),
@@ -66,15 +74,24 @@ interface ActiveAttempt {
   committedSeq?: number
 }
 
+const selectSidecarEffort: ConfigureCall = (controls, model) => {
+  const efforts = model.reasoning?.efforts ?? []
+  const selected = efforts.find(effort => effort.id === 'medium')
+    ?? efforts.find(effort => effort.id === 'low')
+    ?? efforts.find(effort => effort.id === controls.reasoningEffort)
+  return { ...controls, reasoningEffort: selected?.id }
+}
+
 function createSidecarLlmClient(llm: LlmRuntime, sessionId: SessionId): SidecarLlmClient {
   return {
     async *streamText(params): AsyncGenerator<string> {
       if (!params.provider || !params.model) {
         throw new Error('dsh-lens: missing provider or model for sidecar LLM call')
       }
-      const stream: AsyncIterable<StreamChunk> = llm.stream({
-        provider: params.provider,
-        model: params.model,
+      const { provider, model, reasoningEffort } = params
+      const call = await llm.prepareCall({ provider, model, reasoningEffort }, params.signal, selectSidecarEffort)
+      const stream = call.stream({
+        ...call.config,
         system: params.system,
         messages: [
           {
@@ -107,14 +124,13 @@ function createSidecarLlmClient(llm: LlmRuntime, sessionId: SessionId): SidecarL
 function resolveSidecarRoute(
   agent: Agent,
   config: LensConfig,
-): { provider: string; model: string } | null {
-  const headerConfig = agent.session.requestHeader()?.config
-  const selected = agent.model.current()
-  const baseProvider = headerConfig?.provider ?? selected?.provider ?? agent.options.provider
-  const baseModel = headerConfig?.model ?? selected?.model ?? agent.options.model
-
-  let provider = config.sidecarProvider ?? baseProvider
-  let model = config.sidecarModel ?? baseModel
+  updateOnly: boolean,
+): ModelSelection | null {
+  // UI-only updates have no new request header and may follow a selection change.
+  const header = updateOnly ? undefined : agent.session.requestHeader()?.config
+  const base = header ?? agent.model.current() ?? agent.options
+  let provider = config.sidecarProvider ?? base.provider
+  let model = config.sidecarModel ?? base.model
 
   if (!config.sidecarProvider && config.sidecarModel && config.sidecarModel.includes('/')) {
     const slash = config.sidecarModel.indexOf('/')
@@ -123,7 +139,7 @@ function resolveSidecarRoute(
   }
 
   if (!provider || !model) return null
-  return { provider, model }
+  return { provider, model, reasoningEffort: base.reasoningEffort }
 }
 
 function extractLatestUserQuery(session: Session): string {
@@ -141,26 +157,25 @@ function interceptCommittedReply(
   gate: StreamLensGate,
   event: SessionEvent | undefined,
   explicit: string | undefined,
-  presentedImage: boolean,
-  session: Session,
-): string | undefined {
-  if (event?.type !== 'assistant/message' || event.data.interrupted) return
-  const blocks = event.data.message.content
-  if (blocks.some(block => block.type === 'tool-call')) return
-  const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('')
-  if (explicit) {
-    const prefix = parseUiHintPrefix(text)
-    gate.intercept(prefix?.rest ?? text, prefix?.hint)
+): void {
+  if (event?.type !== 'assistant/message' || event.data.interrupted) {
+    gate.triggerFallback('assistant_attempt_not_committed')
     return
   }
+  const blocks = event.data.message.content
+  if (blocks.some(block => block.type === 'tool-call')) {
+    gate.onToolCall()
+    return
+  }
+  if (gate.currentPhase === 'intercepted' || gate.currentPhase === 'fallback') return
 
-  const hasImage = presentedImage || blocks.some(block => block.type === 'image')
-  const hint = structuredHint(text, hasImage)
-  if (!hint) return
-  const query = extractLatestUserQuery(session)
-  if (requestsLiteralOutput(query)) return
-  gate.intercept(text, hint)
-  return query
+  const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('')
+  const marker = findUiHint(text)
+  if (marker) {
+    gate.intercept(text.slice(0, marker.start) + text.slice(marker.end), marker.hint)
+  } else if (explicit) {
+    gate.intercept(text)
+  }
 }
 
 function extractSurfaceEventsFromLog(events: readonly SessionEvent[]): LensSurfaceEvent[] {
@@ -174,10 +189,17 @@ function extractSurfaceEventsFromLog(events: readonly SessionEvent[]): LensSurfa
   return result
 }
 
-type RuntimeConfig = Partial<LensConfig> & { generationEnabled: Volatile<boolean> }
+type RuntimeConfig = Partial<LensConfig> & {
+  generationEnabled: Volatile<boolean>
+  promptMode: Volatile<LensPromptMode>
+  skillMode: Volatile<LensSkillMode>
+  customPrompt: Volatile<string>
+  theme: Volatile<LensThemePresetName>
+  accentColor: Volatile<string>
+}
 
 export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
-  const { generationEnabled, ...options } = rawConfig
+  const { generationEnabled, promptMode, skillMode, customPrompt, theme, accentColor, ...options } = rawConfig
   const config: LensConfig = { ...DEFAULT_LENS_CONFIG, ...options }
   if (!config.enabled) return
 
@@ -185,7 +207,6 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
   const hydratedSessions = new Set<SessionId>()
   const activeAttempts = new Map<SessionId, ActiveAttempt>()
   const instructions = new Map<SessionId, string>()
-  const imageTurns = new Map<SessionId, number>()
   const inFlightPipelines = new Set<Promise<void>>()
 
   const appendRecord: AppendRecord = (session, type, data) => {
@@ -230,7 +251,6 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
     activeAttempts.get(sessionId)?.gate.dispose()
     activeAttempts.delete(sessionId)
     instructions.delete(sessionId)
-    imageTurns.delete(sessionId)
     sidecars.delete(sessionId)
     hydratedSessions.delete(sessionId)
   }
@@ -238,7 +258,10 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
   ctx.systemPrompt.section({
     name: 'dsh-lens:awareness',
     order: 9500,
-    text: () => generationEnabled.get() ? MAIN_AGENT_LENS_PROMPT : '',
+    text: () =>
+      generationEnabled.get()
+        ? buildMainAgentPrompt({ promptMode: promptMode.get(), customPrompt: customPrompt.get() })
+        : '',
     interpolate: false,
   })
 
@@ -272,13 +295,14 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
     }
     activeAttempts.clear()
     instructions.clear()
-    imageTurns.clear()
     sidecars.clear()
     hydratedSessions.clear()
     await Promise.allSettled([...inFlightPipelines])
   }, 'dsh-lens: teardown')
 
-  const beginAttempt = (session: Session, turn: number, step: number, attemptId?: string): ActiveAttempt => {
+  const beginAttempt = (
+    session: Session, turn: number, step: number, attemptId?: string,
+  ): ActiveAttempt => {
     const previous = activeAttempts.get(session.id)
     if (previous?.gate.currentPhase === 'intercepted') previous.gate.triggerFallback('superseded')
     previous?.gate.dispose()
@@ -286,7 +310,19 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
     const gate = new StreamLensGate(config, {
       onPassText() {},
       onInterceptStart(hint) {
-        publishStatus(session, { turn, step, phase: 'streaming', renderer: config.renderer, hint })
+        const rawAccent = accentColor.get().trim()
+        const validAccent = /^(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$/.test(rawAccent)
+          ? rawAccent
+          : undefined
+        publishStatus(session, {
+          turn,
+          step,
+          phase: 'streaming',
+          renderer: config.renderer,
+          theme: theme.get(),
+          ...(validAccent ? { accentColor: validAccent } : {}),
+          hint,
+        })
       },
       onFallback(_text, reason) {
         const seq = active.committedSeq
@@ -302,10 +338,10 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
   }
 
   const transform = (
-    agent: Agent, active: ActiveAttempt, lensInstructions?: string, query?: string,
+    agent: Agent, active: ActiveAttempt, lensInstructions?: string,
   ) => {
     const { session } = agent
-    const route = resolveSidecarRoute(agent, config)
+    const route = resolveSidecarRoute(agent, config, active.committedSeq === undefined)
     if (!route) {
       active.gate.triggerFallback('sidecar_model_unavailable')
       activeAttempts.delete(session.id)
@@ -317,12 +353,13 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
     const task = runSidecarPipeline({
       session,
       active,
-      userQuery: replyOnly || active.committedSeq === undefined ? '' : query ?? extractLatestUserQuery(session),
+      userQuery: replyOnly || active.committedSeq === undefined ? '' : extractLatestUserQuery(session),
       lensInstructions,
-      ...route,
+      route,
       logger: ctx.logger,
       sidecar: getOrCreateSidecar(session.id),
       config,
+      skillMode: skillMode.get(),
       appendRecord,
     }).finally(() => {
       if (activeAttempts.get(session.id) === active) activeAttempts.delete(session.id)
@@ -351,12 +388,7 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
   }
 
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'turn/end') {
-      instructions.delete(session.id)
-      imageTurns.delete(session.id)
-    }
-    const turn = presentedImageTurn(event)
-    if (turn !== undefined) imageTurns.set(session.id, turn)
+    if (event.type === 'turn/end') instructions.delete(session.id)
   })
 
   ctx.on('agent/pre-step', async ({ agent, messages, turn, step, signal }, next) => {
@@ -416,14 +448,9 @@ export function apply(ctx: Context, rawConfig: RuntimeConfig): void {
     const { outcome } = frame
     if (outcome.kind === 'committed' && outcome.eventType === 'assistant/message') {
       active.committedSeq = Number(outcome.seq)
-      let query: string | undefined
-      if (gate.currentPhase !== 'intercepted' && gate.currentPhase !== 'fallback') {
-        query = interceptCommittedReply(
-          gate, session.eventAt(outcome.seq), explicit, imageTurns.get(session.id) === active.turn, session,
-        )
-      }
+      interceptCommittedReply(gate, session.eventAt(outcome.seq), explicit)
       if (gate.currentPhase === 'intercepted') {
-        void transform(agent, active, explicit, query)
+        void transform(agent, active, explicit)
         return
       }
     } else if (gate.currentPhase === 'intercepted') {
@@ -439,15 +466,15 @@ async function runSidecarPipeline(params: {
   active: ActiveAttempt
   userQuery: string
   lensInstructions?: string
-  provider: string
-  model: string
+  route: ModelSelection
   logger: Context['logger']
   sidecar: LensSidecar
   config: LensConfig
+  skillMode?: LensSkillMode
   appendRecord: AppendRecord
 }): Promise<void> {
-  const { session, active, userQuery, lensInstructions, provider, model } = params
-  const { sidecar, config, appendRecord } = params
+  const { session, active, userQuery, lensInstructions, route } = params
+  const { sidecar, config, skillMode, appendRecord } = params
   const { turn, step, gate, committedSeq: targetMessageSeq } = active
   const location = targetMessageSeq === undefined ? { turn, step } : { turn, step, targetMessageSeq }
   const updateOnly = targetMessageSeq === undefined
@@ -458,7 +485,7 @@ async function runSidecarPipeline(params: {
     assistantText.length <= config.passthroughMaxChars ? 'passthrough' : 'collapse'
   let leadText = ''
 
-  const diagnostics = startDiagnostics(params.logger, gate.signal, provider, model, turn, step)
+  const diagnostics = startDiagnostics(params.logger, gate.signal, route.provider, route.model, turn, step)
   try {
     gate.startRequestTimeout()
     for await (const chunk of sidecar.transform({
@@ -467,8 +494,9 @@ async function runSidecarPipeline(params: {
       updateOnly: updateOnly ? true : undefined,
       assistantText,
       hint: gate.detectedHint,
-      provider,
-      model,
+      skillMode,
+      sidecarRepair: config.sidecarRepair,
+      ...route,
       signal: gate.signal,
       diagnostics,
     })) {

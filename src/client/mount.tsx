@@ -11,13 +11,14 @@ import type {
 import type { ChatNodeViewProps, ReasoningBodyOwnerProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { SurfaceStore, type SurfaceState } from '../shared/reducer.js'
-import { isPotentialUiHintPrefix, stripUiHintPrefix } from '../shared/schema.js'
-import { LENS_EVENT_TYPES } from '../shared/types.js'
+import { findUiHint, isPotentialUiHintPrefix } from '../shared/schema.js'
+import { LENS_EVENT_TYPES, type LensThemePresetName } from '../shared/types.js'
 import { lensSurfaceDefinition, lensTurnDefinition, type LensNodeData } from './records.js'
 import { useMarkdownDelegate, type MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { AttachmentContext, workspaceAttachment } from './attachments.js'
 import { displayBlocks, galleryImages } from './blocks.js'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { buildThemeVariables, cssVar } from './theme.js'
 import { typography } from './typography.js'
 import {
   createLensLocaleBridge,
@@ -149,24 +150,31 @@ export interface LensCardSectionProps {
   lens: LensNodeData
   surface?: Readonly<SurfaceState>
   originalText: string
+  mainStreaming?: boolean
   onFollowup: LensAssistantInjected['onFollowup']
   renderOriginal: (hideText: boolean, hideGalleryImages?: boolean) => React.ReactNode
 }
 
 export function LensCardSection({
-  lens, surface, originalText, onFollowup, renderOriginal,
+  lens, surface, originalText, mainStreaming, onFollowup, renderOriginal,
 }: LensCardSectionProps) {
   const t = useLensT()
   const [showOriginal, setShowOriginal] = useState(false)
   const store = useMemo(() => new SurfaceStore(surface), [surface])
+  const themeVars = useMemo(
+    () => buildThemeVariables(lens.theme, lens.accentColor) as React.CSSProperties,
+    [lens.theme, lens.accentColor],
+  )
   const waiting = lens.phase === 'streaming'
   const collapsed = !waiting && lens.override?.mode === 'collapse'
   const count = lens.override?.originalCharCount ?? originalText.length
-  const hideText = collapsed && !showOriginal
+  const hideText = waiting
+    ? findUiHint(originalText) !== null
+    : collapsed && !showOriginal
   return (
     <LensErrorBoundary fallback={renderOriginal(false)}>
       {renderOriginal(hideText, !waiting && !showOriginal)}
-      <div className="dsh-lens-node" style={{ display: 'grid', gap: 8, margin: '6px 0' }}>
+      <div className="dsh-lens-node" style={{ display: 'grid', gap: 8, margin: '6px 0', ...themeVars }}>
         {!waiting && lens.override && (
           <div
             style={{
@@ -175,7 +183,7 @@ export function LensCardSection({
               justifyContent: 'space-between',
               gap: 12,
               ...typography.body,
-              color: 'var(--dsw-alias-label-primary, #111827)',
+              color: cssVar.text,
             }}
           >
             <span>{lens.override?.leadText}</span>
@@ -184,14 +192,14 @@ export function LensCardSection({
                 type="button"
                 onClick={() => setShowOriginal(value => !value)}
                 style={{
-                  border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
+                  border: `1px solid ${cssVar.border}`,
                   borderRadius: 999,
                   padding: '3px 10px',
-                  background: 'var(--dsw-alias-card-fill, #f6f7f9)',
+                  background: cssVar.well,
                   whiteSpace: 'nowrap',
                   fontSize: 12.5,
                   lineHeight: 1.4,
-                  color: 'var(--dsw-alias-label-secondary, #6b7280)',
+                  color: cssVar.muted,
                   cursor: 'pointer',
                 }}
               >
@@ -203,6 +211,10 @@ export function LensCardSection({
         <LensSurface
           store={store}
           renderer={lens.renderer}
+          hint={lens.hint}
+          theme={lens.theme}
+          accentColor={lens.accentColor}
+          mainStreaming={mainStreaming}
           onAction={payload => onFollowup(formatActionUserMessage(payload))}
         />
       </div>
@@ -252,7 +264,7 @@ const LensAssistantNodeView = memo(function LensAssistantNodeView({
     return (
       <>
         {renderOriginal(false)}
-        <div role="status" style={{ fontSize: 13, color: 'var(--dsw-alias-label-secondary, #6b7280)' }}>
+        <div role="status" style={{ fontSize: 13, color: cssVar.muted }}>
           {localeSnap.t(timeout ? 'surface.timeout' : 'surface.failed')}
         </div>
       </>
@@ -284,7 +296,8 @@ const LensAssistantNodeView = memo(function LensAssistantNodeView({
         <LensCardSection
           lens={lens}
           surface={surface}
-          originalText={data.status === 'running' ? '' : stripUiHintPrefix(raw)}
+          originalText={raw}
+          mainStreaming={data.status === 'running'}
           renderOriginal={renderOriginal}
           onFollowup={onFollowup}
         />
@@ -301,7 +314,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 
 interface DisplayForms {
   get(id: string): DisplaySettings['hooks']['settings'] & {
-    set(key: 'generationEnabled', value: boolean): Promise<boolean>
+    set(key: 'generationEnabled' | 'promptMode' | 'skillMode' | 'theme', value: boolean | string): Promise<boolean>
   }
   whileServed(ids: string[], register: () => () => void): () => void
 }
@@ -309,19 +322,30 @@ interface DisplayForms {
 interface DisplaySettings {
   hooks: {
     settings: {
-      getSnapshot(): { status: string; writable: boolean; value?: { generationEnabled: boolean } }
+      getSnapshot(): {
+        status: string
+        writable: boolean
+        value?: {
+          generationEnabled: boolean
+          promptMode?: 'full' | 'minimal' | 'strict' | 'off'
+          skillMode?: 'full' | 'compact'
+          theme?: LensThemePresetName
+        }
+      }
       subscribe(listener: () => void): () => void
     }
   }
   save(enabled: boolean): Promise<boolean>
+  saveOption?(key: 'promptMode' | 'skillMode' | 'theme', value: string): Promise<boolean>
   localeBridge: LensLocaleBridge
 }
 
-function DisplayPreference({ useSettings, save, localeBridge }: InjectFace<DisplaySettings>) {
+function DisplayPreference({ useSettings, save, saveOption, localeBridge }: InjectFace<DisplaySettings>) {
   const { t } = useSyncExternalStore(localeBridge.subscribe, localeBridge.getSnapshot, localeBridge.getSnapshot)
   const state = useSettings(value => value)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
+  const disabled = saving || state.status !== 'ready' || !state.writable
   const change = async (enabled: boolean) => {
     setSaving(true)
     setFailed(false)
@@ -329,14 +353,66 @@ function DisplayPreference({ useSettings, save, localeBridge }: InjectFace<Displ
     setFailed(!accepted)
     setSaving(false)
   }
-  return <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-    <div style={{ flex: 1 }}>
-      <div>{t('settings.title')}</div>
-      <small>{t('settings.description')}</small>
-      {failed && <div role="alert">{t('settings.error')}</div>}
+  const changeOption = async (key: 'promptMode' | 'skillMode' | 'theme', value: string) => {
+    if (!saveOption) return
+    setSaving(true)
+    setFailed(false)
+    const accepted = await saveOption(key, value).catch(() => false)
+    setFailed(!accepted)
+    setSaving(false)
+  }
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+      <div style={{ flex: 1 }}>
+        <div>{t('settings.title')}</div>
+        <small>{t('settings.description')}</small>
+        {failed && <div role="alert">{t('settings.error')}</div>}
+      </div>
+      <Switch label={t('settings.title')} checked={state.value?.generationEnabled ?? true}
+        disabled={disabled} onChange={change} />
     </div>
-    <Switch label={t('settings.title')} checked={state.value?.generationEnabled ?? true}
-      disabled={saving || state.status !== 'ready' || !state.writable} onChange={change} />
+    {state.value?.promptMode !== undefined && (
+      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
+        <span>{t('settings.promptMode')}</span>
+        <select
+          disabled={disabled}
+          value={state.value.promptMode}
+          onChange={e => changeOption('promptMode', e.target.value)}
+        >
+          <option value="full">{t('settings.mode.full')}</option>
+          <option value="minimal">{t('settings.mode.minimal')}</option>
+          <option value="strict">{t('settings.mode.strict')}</option>
+          <option value="off">{t('settings.mode.off')}</option>
+        </select>
+      </label>
+    )}
+    {state.value?.skillMode !== undefined && (
+      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
+        <span>{t('settings.skillMode')}</span>
+        <select
+          disabled={disabled}
+          value={state.value.skillMode}
+          onChange={e => changeOption('skillMode', e.target.value)}
+        >
+          <option value="full">{t('settings.skill.full')}</option>
+          <option value="compact">{t('settings.skill.compact')}</option>
+        </select>
+      </label>
+    )}
+    {state.value?.theme !== undefined && (
+      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 13 }}>
+        <span>{t('settings.theme')}</span>
+        <select
+          disabled={disabled}
+          value={state.value.theme}
+          onChange={e => changeOption('theme', e.target.value)}
+        >
+          <option value="oxide">{t('settings.theme.oxide')}</option>
+          <option value="blue">{t('settings.theme.blue')}</option>
+          <option value="neutral">{t('settings.theme.neutral')}</option>
+        </select>
+      </label>
+    )}
   </div>
 }
 
@@ -373,6 +449,7 @@ export function apply(ctx: Context): void {
         inject: () => ({
           hooks: { settings },
           save: (enabled: boolean) => settings.set('generationEnabled', enabled),
+          saveOption: (key: 'promptMode' | 'skillMode' | 'theme', value: string) => settings.set(key, value),
           localeBridge,
         }),
       }, DisplayPreference)),

@@ -1,9 +1,12 @@
+import { isValidUax31Identifier } from '@a2ui/web_core/v1_0'
 import { parseChecks } from './checks.js'
 import {
+  ALL_COMPONENT_NAMES,
   BASIC_CATALOG_ID,
   DATA_CATALOG_ID,
+  LENS_THEME_PRESET_NAMES,
   MVP_CATALOG_ID,
-  MVP_COMPONENT_NAMES,
+  type A2UIActionContextValue,
   type A2UIActionSpec,
   type A2UIBinding,
   type A2UIComponentNode,
@@ -12,15 +15,67 @@ import {
   type LensHintType,
   type LensStatusEvent,
   type LensSurfaceEvent,
+  type LensThemePresetName,
   type MvpComponentName,
   type SidecarMetaFrame,
 } from './types.js'
 
 const CATALOGS = new Set([MVP_CATALOG_ID, BASIC_CATALOG_ID, DATA_CATALOG_ID])
-const COMPONENT_SET = new Set<string>(MVP_COMPONENT_NAMES)
+const COMPONENT_SET = new Set<string>(ALL_COMPONENT_NAMES)
 const HINT_SET = new Set<string>(['table', 'chart', 'form', 'cards', 'checklist', 'auto'])
+const THEME_SET = new Set<string>(LENS_THEME_PRESET_NAMES)
+const HEX_COLOR_RE = /^(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$/
 const HINT_REGEX = /^\s*<!--\s*ui:(table|chart|form|cards|checklist|auto)\s*-->\s*/i
 const MAX_COMPONENTS_PER_BATCH = 128
+const MAX_TABLE_ROWS = 50
+const MAX_TABLE_COLUMNS = 12
+const MAX_CHART_SERIES = 6
+const MAX_CHART_POINTS = 120
+
+const TONE_ALIASES: Record<string, string> = {
+  neutral: 'neutral',
+  info: 'info',
+  note: 'info',
+  success: 'success',
+  positive: 'success',
+  good: 'success',
+  warn: 'warn',
+  warning: 'warn',
+  caution: 'warn',
+  danger: 'danger',
+  error: 'danger',
+  negative: 'danger',
+  bad: 'danger',
+  muted: 'muted',
+  secondary: 'muted',
+}
+
+const CHART_KIND_ALIASES: Record<string, string> = {
+  bar: 'bar',
+  column: 'bar',
+  columns: 'bar',
+  hbar: 'hbar',
+  barh: 'hbar',
+  horizontal: 'hbar',
+  horizontalBar: 'hbar',
+  line: 'line',
+  spline: 'line',
+  area: 'area',
+  pie: 'pie',
+  donut: 'donut',
+  doughnut: 'donut',
+  ring: 'donut',
+}
+
+export function normalizeTone(tone: unknown): string | undefined {
+  if (typeof tone !== 'string') return undefined
+  return TONE_ALIASES[tone] ?? TONE_ALIASES[tone.toLowerCase()]
+}
+
+export function normalizeChartKind(kind: unknown): string | undefined {
+  if (typeof kind !== 'string') return undefined
+  return CHART_KIND_ALIASES[kind] ?? CHART_KIND_ALIASES[kind.toLowerCase()]
+}
 
 export function parseUiHintPrefix(text: string): { hint: LensHintType; rest: string } | null {
   const match = HINT_REGEX.exec(text)
@@ -29,6 +84,30 @@ export function parseUiHintPrefix(text: string): { hint: LensHintType; rest: str
     hint: match[1].toLowerCase() as LensHintType,
     rest: text.slice(match[0].length),
   }
+}
+
+export function findUiHint(text: string): { hint: LensHintType; start: number; end: number } | null {
+  if (!text.includes('<!--')) return null
+  const prefix = parseUiHintPrefix(text)
+  if (prefix) return { hint: prefix.hint, start: 0, end: text.length - prefix.rest.length }
+
+  let fence = ''
+  for (const line of text.matchAll(/[^\n]+/g)) {
+    const value = line[0].trim()
+    if (fence) {
+      if (value.startsWith(fence) && /^(?:`+|~+)$/.test(value)) fence = ''
+      continue
+    }
+    fence = /^(?:`{3,}|~{3,})/.exec(value)?.[0] ?? ''
+    if (fence) continue
+
+    const marker = parseUiHintPrefix(value)
+    if (marker && !marker.rest) {
+      const end = Math.min(text.length, line.index + line[0].length + 1)
+      return { hint: marker.hint, start: line.index, end }
+    }
+  }
+  return null
 }
 
 export function stripUiHintPrefix(text: string): string {
@@ -79,18 +158,99 @@ function isFileReference(item: unknown): item is FileReference {
 }
 
 export function fileReferences(node: A2UIComponentNode): FileReference[] {
-  if (node.component === 'File') return [node.props as FileReference]
-  return node.props!.items as FileReference[]
+  if (node.component === 'File') {
+    const source = isRecord(node.props) ? node.props : node
+    return [source as FileReference]
+  }
+  const items = isRecord(node.props) && Array.isArray(node.props.items)
+    ? node.props.items
+    : Array.isArray(node.items)
+      ? node.items
+      : []
+  return items as FileReference[]
+}
+
+function isValidActionContext(ctx: unknown): ctx is Record<string, A2UIActionContextValue> {
+  if (!isRecord(ctx)) return false
+  for (const value of Object.values(ctx)) {
+    if (isBinding(value)) continue
+    if (!['string', 'number', 'boolean'].includes(typeof value)) return false
+  }
+  return true
+}
+
+function parseAction(rawAction: unknown): A2UIActionSpec | 'invalid' | undefined {
+  if (!isRecord(rawAction)) return undefined
+  if (typeof rawAction.event === 'string' && rawAction.event.length > 0) {
+    if (rawAction.context !== undefined && !isValidActionContext(rawAction.context)) return 'invalid'
+    return {
+      event: rawAction.event,
+      ...(typeof rawAction.label === 'string' ? { label: rawAction.label } : {}),
+      ...(isRecord(rawAction.context) ? { context: rawAction.context as Record<string, A2UIActionContextValue> } : {}),
+    }
+  }
+  if (isRecord(rawAction.event) && typeof rawAction.event.name === 'string' && rawAction.event.name.length > 0) {
+    if (rawAction.event.context !== undefined && !isValidActionContext(rawAction.event.context)) return 'invalid'
+    return {
+      event: {
+        name: rawAction.event.name,
+        ...(isRecord(rawAction.event.context)
+          ? { context: rawAction.event.context as Record<string, A2UIActionContextValue> }
+          : {}),
+      },
+      ...(typeof rawAction.label === 'string' ? { label: rawAction.label } : {}),
+    }
+  }
+  if (isRecord(rawAction.context) && !isValidActionContext(rawAction.context)) return 'invalid'
+  return undefined
+}
+
+export function extractActionEvent(action: A2UIActionSpec | undefined): {
+  name: string
+  context: Record<string, A2UIActionContextValue>
+} | null {
+  if (!action) return null
+  if (typeof action.event === 'string') {
+    const legacy = action as { event: string; context?: Record<string, A2UIActionContextValue> }
+    return { name: legacy.event, context: legacy.context ?? {} }
+  }
+  return { name: action.event.name, context: action.event.context ?? {} }
+}
+
+const RESERVED_NODE_KEYS = new Set([
+  'id',
+  'component',
+  '@catalogId',
+  '@checks',
+  'children',
+  'props',
+  'action',
+])
+
+function readProp(raw: Record<string, unknown>, key: string): unknown {
+  if (key in raw) return raw[key]
+  if (isRecord(raw.props) && key in raw.props) return raw.props[key]
+  return undefined
+}
+
+function isComponentId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 128) return false
+  return isValidUax31Identifier(value)
 }
 
 export function validateComponentNode(raw: unknown): A2UIComponentNode | null {
   if (!isRecord(raw)) return null
-  if (typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 128) return null
+  if (!isComponentId(raw.id)) return null
   if (typeof raw.component !== 'string' || !COMPONENT_SET.has(raw.component)) return null
+
+  const component = raw.component as MvpComponentName
+
+  // Privacy redline: never permit obscured password inputs.
+  if (component === 'TextField' && readProp(raw, 'variant') === 'obscured') return null
 
   const node: A2UIComponentNode = {
     id: raw.id,
-    component: raw.component as MvpComponentName,
+    component,
   }
 
   const catalog = raw['@catalogId']
@@ -105,34 +265,116 @@ export function validateComponentNode(raw: unknown): A2UIComponentNode | null {
   }
 
   if (Array.isArray(raw.children)) {
-    const validChildren = raw.children.filter((c): c is string => typeof c === 'string' && c.length > 0)
-    node.children = validChildren
+    node.children = raw.children.filter(isComponentId)
+  } else if (
+    isRecord(raw.children) &&
+    isComponentId(raw.children.componentId) &&
+    typeof raw.children.path === 'string' &&
+    raw.children.path.startsWith('/')
+  ) {
+    node.children = { componentId: raw.children.componentId, path: raw.children.path }
   }
 
   if (isRecord(raw.props)) {
-    node.props = raw.props
+    node.props = { ...raw.props }
   }
 
-  if (node.component === 'File' && !isFileReference(node.props)) return null
-  if (node.component === 'ImageGallery') {
-    const items = node.props?.items
+  // Copy native A2UI v1.0 flat properties directly onto node without polluting legacy nodes.
+  for (const [key, value] of Object.entries(raw)) {
+    if (RESERVED_NODE_KEYS.has(key) || value === undefined) continue
+    node[key] = value
+  }
+
+  // Safe alias normalization for tone & chart kind.
+  const normalizeInPlace = (target: Record<string, unknown>) => {
+    if ('tone' in target) {
+      const normalized = normalizeTone(target.tone)
+      if (normalized) target.tone = normalized
+    }
+    if (component === 'Chart' && 'kind' in target) {
+      const normalized = normalizeChartKind(target.kind)
+      if (normalized) target.kind = normalized
+    }
+  }
+  normalizeInPlace(node)
+  if (isRecord(node.props)) normalizeInPlace(node.props)
+
+  // File & ImageGallery strict validation
+  if (component === 'File') {
+    const candidate = isRecord(node.props) && 'path' in node.props ? node.props : node
+    if (!isFileReference(candidate)) return null
+  }
+  if (component === 'ImageGallery') {
+    const items = readProp(node, 'items')
     if (!Array.isArray(items) || !items.length) return null
     if (!items.every(isFileReference)) return null
     if (!items.every(item => isImagePath(item.path))) return null
   }
 
-  if (isRecord(raw.action) && isRecord(raw.action.context)) {
-    for (const value of Object.values(raw.action.context)) {
-      if (isBinding(value)) continue
-      if (!['string', 'number', 'boolean'].includes(typeof value)) return null
+  // Data extension component validation & bounded truncation
+  if (component === 'Table') {
+    const columns = readProp(node, 'columns')
+    const rows = readProp(node, 'rows')
+    if (Array.isArray(columns) && columns.length > MAX_TABLE_COLUMNS) {
+      const trimmed = columns.slice(0, MAX_TABLE_COLUMNS)
+      if (isRecord(node.props) && 'columns' in node.props) node.props.columns = trimmed
+      else node.columns = trimmed
+    }
+    if (Array.isArray(rows) && rows.length > MAX_TABLE_ROWS) {
+      const trimmed = rows.slice(0, MAX_TABLE_ROWS)
+      if (isRecord(node.props) && 'rows' in node.props) node.props.rows = trimmed
+      else node.rows = trimmed
     }
   }
-  if (isRecord(raw.action) && typeof raw.action.event === 'string' && raw.action.event.length > 0) {
-    node.action = {
-      event: raw.action.event,
-      ...(typeof raw.action.label === 'string' ? { label: raw.action.label } : {}),
-      ...(isRecord(raw.action.context) ? { context: raw.action.context as A2UIActionSpec['context'] } : {}),
+
+  if (component === 'Chart') {
+    const series = readProp(node, 'series')
+    if (Array.isArray(series) && series.length > MAX_CHART_SERIES) {
+      const trimmed = series.slice(0, MAX_CHART_SERIES)
+      if (isRecord(node.props) && 'series' in node.props) node.props.series = trimmed
+      else node.series = trimmed
     }
+    const data = readProp(node, 'data')
+    if (Array.isArray(data) && data.length > MAX_CHART_POINTS) {
+      const trimmed = data.slice(0, MAX_CHART_POINTS)
+      if (isRecord(node.props) && 'data' in node.props) node.props.data = trimmed
+      else node.data = trimmed
+    }
+  }
+
+  if (component === 'Callout') {
+    const content = readProp(node, 'content') ?? readProp(node, 'text')
+    if (content === undefined || content === null) return null
+  }
+
+  if (component === 'Progress') {
+    const value = readProp(node, 'value')
+    if (typeof value !== 'number' && !isBinding(value) && !isRecord(value)) return null
+  }
+
+  if (component === 'Steps') {
+    const items = readProp(node, 'items')
+    if (!Array.isArray(items) || !items.length) return null
+  }
+
+  if (component === 'KeyValue') {
+    const items = readProp(node, 'items') ?? readProp(node, 'pairs')
+    if (!Array.isArray(items) && !isRecord(items)) return null
+  }
+
+  if (component === 'Quiz') {
+    const question = readProp(node, 'question')
+    const options = readProp(node, 'options')
+    const answer = readProp(node, 'answer')
+    if (typeof question !== 'string' || !question.trim()) return null
+    if (!Array.isArray(options) || options.length < 2) return null
+    if (answer === undefined) return null
+  }
+
+  if (raw.action !== undefined) {
+    const parsedAction = parseAction(raw.action)
+    if (parsedAction === 'invalid') return null
+    if (parsedAction) node.action = parsedAction
   }
 
   return node
@@ -149,18 +391,58 @@ export function validateSidecarMeta(raw: unknown): SidecarMetaFrame | null {
   }
 }
 
-function parseComponents(items: unknown[]): A2UIComponentNode[] | null {
-  if (items.length > MAX_COMPONENTS_PER_BATCH) return null
-  const components: A2UIComponentNode[] = []
-  for (const item of items) {
-    const node = validateComponentNode(item)
-    if (node) components.push(node)
-    else if (isRecord(item)) {
-      if ('@checks' in item) return null
-      if (item.component === 'ImageGallery' || item.component === 'File') return null
+export interface ComponentParseDiagnostics {
+  components: A2UIComponentNode[]
+  dropped: Array<{ index: number; id?: string; component?: string; reason: string }>
+  fatal: boolean
+}
+
+export function parseComponentsWithDiagnostics(items: unknown[]): ComponentParseDiagnostics {
+  if (items.length > MAX_COMPONENTS_PER_BATCH) {
+    return {
+      components: [],
+      dropped: [{ index: 0, reason: `too_many_components:${items.length}>${MAX_COMPONENTS_PER_BATCH}` }],
+      fatal: true,
     }
   }
-  return components
+  const components: A2UIComponentNode[] = []
+  const dropped: ComponentParseDiagnostics['dropped'] = []
+  let fatal = false
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    const node = validateComponentNode(item)
+    if (node) {
+      components.push(node)
+      continue
+    }
+    if (isRecord(item)) {
+      const id = typeof item.id === 'string' ? item.id : undefined
+      const comp = typeof item.component === 'string' ? item.component : undefined
+      if ('@checks' in item) {
+        dropped.push({ index: i, id, component: comp, reason: 'invalid_checks' })
+        fatal = true
+      } else if (comp === 'ImageGallery' || comp === 'File') {
+        dropped.push({ index: i, id, component: comp, reason: 'invalid_file_reference' })
+        fatal = true
+      } else if (comp === 'TextField' && readProp(item, 'variant') === 'obscured') {
+        dropped.push({ index: i, id, component: comp, reason: 'forbidden_obscured_input' })
+        fatal = true
+      } else if (!isComponentId(item.id)) {
+        dropped.push({ index: i, id, component: comp, reason: 'invalid_component_id' })
+      } else {
+        dropped.push({ index: i, id, component: comp, reason: 'unsupported_or_invalid_component' })
+      }
+    } else {
+      dropped.push({ index: i, reason: 'non_object_component' })
+    }
+  }
+  return { components, dropped, fatal }
+}
+
+function parseComponents(items: unknown[]): A2UIComponentNode[] | null {
+  const result = parseComponentsWithDiagnostics(items)
+  if (result.fatal) return null
+  return result.components
 }
 
 export function validateA2UIMessage(raw: unknown): A2UIMessage | null {
@@ -245,6 +527,12 @@ export function validateLensStatusEvent(raw: unknown): LensStatusEvent | null {
     phase: raw.phase,
     ...(raw.renderer === 'native-light' || raw.renderer === 'official-shadow'
       ? { renderer: raw.renderer }
+      : {}),
+    ...(typeof raw.theme === 'string' && THEME_SET.has(raw.theme)
+      ? { theme: raw.theme as LensThemePresetName }
+      : {}),
+    ...(typeof raw.accentColor === 'string' && HEX_COLOR_RE.test(raw.accentColor)
+      ? { accentColor: raw.accentColor }
       : {}),
     ...(typeof raw.hint === 'string' && HINT_SET.has(raw.hint) ? { hint: raw.hint as LensHintType } : {}),
     ...(typeof raw.reason === 'string' ? { reason: raw.reason } : {}),

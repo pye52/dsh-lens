@@ -1,0 +1,438 @@
+import React, { useState } from 'react'
+import { getSurfaceDraft, updateSurfaceDraft } from './draft-store.js'
+import { useLensT } from './locale.js'
+import { InlineRichText } from './richtext.js'
+import { cssVar, toneColors } from './theme.js'
+import { typography } from './typography.js'
+
+export const Sparkline: React.FC<{ values: number[]; color?: string; width?: number; height?: number }> = ({
+  values,
+  color = cssVar.accent,
+  width = 80,
+  height = 22,
+}) => {
+  const nums = values.filter(v => typeof v === 'number' && Number.isFinite(v))
+  if (nums.length < 2) return null
+  const min = Math.min(...nums)
+  const max = Math.max(...nums)
+  const span = max - min || 1
+  const pad = 2
+  const pts = nums.map((v, i) => {
+    const x = pad + (i / (nums.length - 1)) * (width - pad * 2)
+    const y = height - pad - ((v - min) / span) * (height - pad * 2)
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  })
+  const last = pts[pts.length - 1].split(',')
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" style={{ display: 'block', overflow: 'visible' }}>
+      <polyline fill="none" stroke={color} strokeWidth={1.6} strokeLinejoin="round" strokeLinecap="round" points={pts.join(' ')} />
+      <circle cx={last[0]} cy={last[1]} r={2.2} fill={color} />
+    </svg>
+  )
+}
+
+export const FullscreenModal: React.FC<{
+  title?: string
+  open: boolean
+  onClose: () => void
+  children: React.ReactNode
+}> = ({ title, open, onClose, children }) => {
+  const t = useLensT()
+  if (!open) return null
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title ?? t('table.fullscreen')}
+      onClick={onClose}
+      style={{
+        position: 'fixed', inset: 0, zIndex: 9999,
+        background: 'rgba(15, 23, 42, 0.55)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        padding: 20,
+      }}
+    >
+      <div
+        onClick={e => e.stopPropagation()}
+        style={{
+          width: 'min(1100px, 96vw)',
+          maxHeight: '90vh',
+          overflow: 'auto',
+          borderRadius: 14,
+          background: cssVar.bg,
+          border: `1px solid ${cssVar.border}`,
+          padding: '16px 18px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <strong style={{ ...typography.subtitle, color: cssVar.text }}>{title ?? t('table.fullscreen')}</strong>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{
+              padding: '4px 10px', borderRadius: 6,
+              border: `1px solid ${cssVar.border}`, background: cssVar.well,
+              color: cssVar.text, fontSize: 12, cursor: 'pointer',
+            }}
+          >
+            {t('table.close')}
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+export const LensCallout: React.FC<{
+  title?: string
+  content: string
+  tone?: string
+}> = ({ title, content, tone = 'info' }) => {
+  const palette = toneColors(tone)
+  const showDot = tone && tone !== 'neutral'
+  return (
+    <aside
+      role="note"
+      style={{
+        padding: '10px 14px',
+        borderRadius: 10,
+        background: cssVar.well,
+        border: `1px solid ${cssVar.border}`,
+        color: cssVar.text,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 4,
+      }}
+    >
+      {title && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, ...typography.subtitle, fontSize: 13.5, color: cssVar.text }}>
+          {showDot && (
+            <span
+              aria-hidden="true"
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                background: palette.text,
+                flexShrink: 0,
+              }}
+            />
+          )}
+          <span>{title}</span>
+        </div>
+      )}
+      <div style={{ ...typography.body, lineHeight: 1.6, color: title ? cssVar.muted : cssVar.text }}>
+        <InlineRichText text={content} />
+      </div>
+    </aside>
+  )
+}
+
+export const LensProgress: React.FC<{
+  value: number
+  max?: number
+  label?: string
+  caption?: string
+  variant?: 'bar' | 'ring'
+  target?: number
+  tone?: string
+}> = ({ value, max = 100, label, caption, variant = 'bar', target, tone = 'info' }) => {
+  const safeMax = max > 0 ? max : 100
+  const pct = Math.max(0, Math.min(100, (value / safeMax) * 100))
+  const display = caption ?? `${Math.round(pct)}%`
+  const color = tone === 'neutral' ? cssVar.accent : toneColors(tone).text
+
+  if (variant === 'ring') {
+    const size = 72
+    const stroke = 6
+    const r = (size - stroke) / 2
+    const circ = 2 * Math.PI * r
+    const offset = circ - (pct / 100) * circ
+    return (
+      <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+        <div style={{ position: 'relative', width: size, height: size }}>
+          <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+            <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={cssVar.well} strokeWidth={stroke} />
+            <circle
+              cx={size / 2} cy={size / 2} r={r} fill="none"
+              stroke={color} strokeWidth={stroke} strokeLinecap="round"
+              strokeDasharray={circ} strokeDashoffset={offset}
+              transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            />
+          </svg>
+          <span
+            style={{
+              position: 'absolute', inset: 0,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: 13, fontWeight: 600, color: cssVar.text, ...typography.tabular,
+            }}
+          >
+            {display}
+          </span>
+        </div>
+        {label && <span style={{ ...typography.caption, color: cssVar.muted }}>{label}</span>}
+      </div>
+    )
+  }
+
+  const targetPct = typeof target === 'number' ? Math.max(0, Math.min(100, (target / safeMax) * 100)) : null
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, width: '100%' }}>
+      {(label || display) && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: 13 }}>
+          <span style={{ color: cssVar.text, fontWeight: 500 }}>{label ?? ''}</span>
+          <span style={{ color: cssVar.muted, ...typography.tabular }}>{display}</span>
+        </div>
+      )}
+      <div style={{ position: 'relative', height: 8, borderRadius: 999, background: cssVar.well, overflow: 'hidden' }}>
+        <div style={{ width: `${pct}%`, height: '100%', borderRadius: 999, background: color }} />
+        {targetPct !== null && (
+          <div
+            aria-label={`target ${target}`}
+            style={{
+              position: 'absolute', top: 0, bottom: 0, left: `${targetPct}%`,
+              width: 2, background: cssVar.text, opacity: 0.7,
+            }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+export interface StepItem {
+  label: string
+  status?: 'done' | 'current' | 'todo' | 'failed'
+  detail?: string
+}
+
+export const LensSteps: React.FC<{ items: Array<StepItem | string> }> = ({ items }) => {
+  return (
+    <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {items.map((raw, i) => {
+        const item: StepItem = typeof raw === 'string' ? { label: raw, status: 'todo' } : raw
+        const status = item.status ?? 'todo'
+        const color =
+          status === 'done'
+            ? cssVar.badgeSuccessText
+            : status === 'current'
+              ? cssVar.accent
+              : status === 'failed'
+                ? cssVar.badgeDangerText
+                : cssVar.muted
+        const symbol = status === 'done' ? '✓' : status === 'failed' ? '!' : String(i + 1)
+        return (
+          <li key={i} style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+            <span
+              style={{
+                width: 22, height: 22, borderRadius: 999, flexShrink: 0,
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: 12, fontWeight: 600,
+                background: status === 'done' || status === 'failed' ? toneColors(status === 'done' ? 'success' : 'danger').bg : cssVar.well,
+                border: status === 'current' ? `1.5px solid ${cssVar.accent}` : '1px solid transparent',
+                color,
+                ...typography.tabular,
+              }}
+            >
+              {symbol}
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+              <span style={{ ...typography.body, fontWeight: status === 'current' ? 600 : 500, color: cssVar.text }}>
+                {item.label}
+              </span>
+              {item.detail && (
+                <span style={{ ...typography.caption, color: cssVar.muted }}>
+                  <InlineRichText text={item.detail} />
+                </span>
+              )}
+            </div>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+export interface KeyValueItem {
+  label?: string
+  key?: string
+  value: unknown
+  tone?: string
+}
+
+export const LensKeyValue: React.FC<{ items: KeyValueItem[] | Record<string, unknown> }> = ({ items }) => {
+  const entries: Array<{ label: string; value: string; tone?: string }> = Array.isArray(items)
+    ? items.map(item => ({
+        label: String(item.label ?? item.key ?? ''),
+        value: String(item.value ?? '—'),
+        tone: item.tone,
+      }))
+    : Object.entries(items).map(([k, v]) => ({ label: k, value: String(v ?? '—') }))
+
+  return (
+    <dl style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {entries.map((entry, i) => (
+        <div
+          key={i}
+          style={{
+            display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 16,
+            paddingBottom: i < entries.length - 1 ? 6 : 0,
+            borderBottom: i < entries.length - 1 ? `1px solid ${cssVar.border}` : 'none',
+          }}
+        >
+          <dt style={{ ...typography.caption, color: cssVar.muted, flexShrink: 0 }}>{entry.label}</dt>
+          <dd
+            style={{
+              margin: 0, ...typography.body, fontWeight: 500, textAlign: 'right',
+              color: entry.tone ? toneColors(entry.tone).text : cssVar.text,
+              ...typography.tabular,
+            }}
+          >
+            <InlineRichText text={entry.value} />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+export const LensQuiz: React.FC<{
+  surfaceId: string
+  nodeId: string
+  question: string
+  options: string[]
+  answer: number | string | Array<number | string>
+  explain?: string
+}> = ({ surfaceId, nodeId, question, options, answer, explain }) => {
+  const t = useLensT()
+  const isMulti = Array.isArray(answer)
+  const answerIndices = (Array.isArray(answer) ? answer : [answer])
+    .map(a => (typeof a === 'number' ? a : options.indexOf(String(a))))
+    .filter(i => i >= 0)
+    .sort((a, b) => a - b)
+
+  const initial = getSurfaceDraft(surfaceId)?.quiz?.[nodeId]
+  const [selected, setSelected] = useState<number[]>(initial?.selected ?? [])
+  const [submitted, setSubmitted] = useState<boolean>(initial?.submitted ?? false)
+
+  const persistQuiz = (nextSel: number[], nextSub: boolean) => {
+    setSelected(nextSel)
+    setSubmitted(nextSub)
+    updateSurfaceDraft(surfaceId, cur => ({
+      ...cur,
+      quiz: { ...(cur.quiz ?? {}), [nodeId]: { selected: nextSel, submitted: nextSub } },
+    }))
+  }
+
+  const isCorrect =
+    submitted &&
+    selected.length === answerIndices.length &&
+    [...selected].sort((a, b) => a - b).every((v, i) => v === answerIndices[i])
+
+  const handlePick = (idx: number) => {
+    if (submitted) return
+    if (isMulti) {
+      const next = selected.includes(idx) ? selected.filter(i => i !== idx) : [...selected, idx]
+      persistQuiz(next, false)
+    } else {
+      persistQuiz([idx], true)
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ ...typography.subtitle, color: cssVar.text }}>
+        <InlineRichText text={question} />
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {options.map((opt, idx) => {
+          const picked = selected.includes(idx)
+          const rightOption = answerIndices.includes(idx)
+          let bg: string = cssVar.well
+          let borderColor: string = 'transparent'
+          if (submitted && rightOption) {
+            bg = cssVar.badgeSuccessBg
+            borderColor = cssVar.badgeSuccessText
+          } else if (submitted && picked && !rightOption) {
+            bg = cssVar.badgeDangerBg
+            borderColor = cssVar.badgeDangerText
+          } else if (picked) {
+            bg = cssVar.badgeInfoBg
+            borderColor = cssVar.accent
+          }
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => handlePick(idx)}
+              style={{
+                textAlign: 'left',
+                padding: '9px 12px',
+                borderRadius: 10,
+                border: `1px solid ${borderColor}`,
+                background: bg,
+                color: cssVar.text,
+                cursor: submitted ? 'default' : 'pointer',
+                ...typography.body,
+                fontFamily: 'inherit',
+              }}
+            >
+              <InlineRichText text={opt} />
+            </button>
+          )
+        })}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        {isMulti && !submitted && (
+          <button
+            type="button"
+            disabled={selected.length === 0}
+            onClick={() => persistQuiz(selected, true)}
+            style={{
+              padding: '6px 14px', borderRadius: 8, border: 'none',
+              background: cssVar.accent, color: cssVar.accentText,
+              opacity: selected.length === 0 ? 0.5 : 1,
+              cursor: selected.length === 0 ? 'not-allowed' : 'pointer',
+              fontSize: 13, fontWeight: 500,
+            }}
+          >
+            {t('quiz.check')}
+          </button>
+        )}
+        {submitted && (
+          <>
+            <span
+              role="status"
+              style={{
+                fontSize: 13, fontWeight: 600,
+                color: isCorrect ? cssVar.badgeSuccessText : cssVar.badgeDangerText,
+              }}
+            >
+              {isCorrect ? `✓ ${t('quiz.correct')}` : `✕ ${t('quiz.incorrect')}`}
+            </span>
+            {!isCorrect && (
+              <button
+                type="button"
+                onClick={() => persistQuiz([], false)}
+                style={{
+                  padding: '4px 10px', borderRadius: 6,
+                  border: `1px solid ${cssVar.border}`, background: 'transparent',
+                  color: cssVar.muted, fontSize: 12, cursor: 'pointer',
+                }}
+              >
+                {t('quiz.retry')}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      {submitted && explain && (
+        <LensCallout tone={isCorrect ? 'success' : 'info'} content={explain} />
+      )}
+    </div>
+  )
+}

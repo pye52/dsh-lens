@@ -1,6 +1,6 @@
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SurfaceState } from '../shared/reducer.js'
-import { fileReferences, stripUiHintPrefix } from '../shared/schema.js'
+import { fileReferences, findUiHint } from '../shared/schema.js'
 
 type ImageBlock = Extract<AssistantBlock, { kind: 'image' }>
 
@@ -14,7 +14,16 @@ export function galleryImages(
   for (const id of pending) {
     const node = surface.components.get(id)
     if (!node) continue
-    for (const child of node.children ?? []) pending.add(child)
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) pending.add(child)
+    } else if (typeof node.child === 'string') {
+      pending.add(node.child)
+    }
+    if (Array.isArray(node.tabs)) {
+      for (const tab of node.tabs) {
+        if (typeof tab?.child === 'string') pending.add(tab.child)
+      }
+    }
     if (node.component !== 'ImageGallery') continue
     for (const { path } of fileReferences(node)) {
       const matches = blocks.filter((block): block is ImageBlock =>
@@ -38,12 +47,16 @@ export function displayBlocks(
   }
   if (hideText) return blocks.filter(block => block.kind !== 'text')
   const raw = blocks.filter(block => block.kind === 'text').map(block => block.text).join('')
-  let skip = raw.length - stripUiHintPrefix(raw).length
-  if (!skip) return blocks
+  const marker = findUiHint(raw)
+  if (!marker) return blocks
+  let offset = 0
   return blocks.flatMap((block): AssistantBlock[] => {
-    if (!skip || block.kind !== 'text') return [block]
-    const text = block.text.slice(skip)
-    skip -= block.text.length - text.length
+    if (block.kind !== 'text') return [block]
+    const start = offset
+    offset += block.text.length
+    if (offset <= marker.start || start >= marker.end) return [block]
+    const before = block.text.slice(0, Math.max(0, marker.start - start))
+    const text = before + block.text.slice(marker.end - start)
     return text ? [{ ...block, text }] : []
   })
 }

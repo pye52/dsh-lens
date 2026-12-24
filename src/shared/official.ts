@@ -1,12 +1,18 @@
-/** Compile the Lens component tree into A2UI 1.0 for both Web and Flutter. */
-import { BASIC_CATALOG_ID, DATA_CATALOG_ID } from './types.js'
+/** Compile the Lens component tree into standard Google A2UI v1.0 messages. */
+import { BASIC_CATALOG_ID, DATA_CATALOG_ID, type A2UIComponentNode } from './types.js'
 import type { SurfaceState } from './reducer.js'
-import { fileReferences, getByJsonPointer, isBinding, setByJsonPointer } from './schema.js'
+import { extractActionEvent, fileReferences, getByJsonPointer, isBinding, isRecord, setByJsonPointer } from './schema.js'
 
 interface TreeAnalysis {
   nestedCards: Set<string>
   expandedCardChildren: Map<string, string[]>
   collapsedIds: Set<string>
+}
+
+function getChildIds(node: A2UIComponentNode): string[] {
+  if (Array.isArray(node.children)) return node.children
+  if (typeof node.child === 'string') return [node.child]
+  return []
 }
 
 function analyzeComponentTree(state: SurfaceState): TreeAnalysis {
@@ -22,10 +28,20 @@ function analyzeComponentTree(state: SurfaceState): TreeAnalysis {
     const isCard = node.component === 'Card'
     if (isCard && hasCardAncestor) nestedCards.add(id)
     const nextAncestor = hasCardAncestor || isCard
-    for (const childId of node.children ?? []) {
+    for (const childId of getChildIds(node)) {
       refCount.set(childId, (refCount.get(childId) ?? 0) + 1)
       walk(childId, nextAncestor)
     }
+    if (Array.isArray(node.tabs)) {
+      for (const tab of node.tabs) {
+        if (typeof tab?.child === 'string') {
+          refCount.set(tab.child, (refCount.get(tab.child) ?? 0) + 1)
+          walk(tab.child, nextAncestor)
+        }
+      }
+    }
+    if (typeof node.trigger === 'string') walk(node.trigger, nextAncestor)
+    if (typeof node.content === 'string' && node.component === 'Modal') walk(node.content, nextAncestor)
   }
 
   walk(state.rootId ?? 'root', false)
@@ -35,11 +51,10 @@ function analyzeComponentTree(state: SurfaceState): TreeAnalysis {
 
   for (const node of state.components.values()) {
     if (node.component !== 'Card') continue
-    const children = node.children ?? []
-    if (children.length !== 1) continue
-    const onlyChild = state.components.get(children[0])
-    if (onlyChild?.component === 'Stack' && onlyChild.props?.direction !== 'row') {
-      expandedCardChildren.set(node.id, onlyChild.children ?? [])
+    if (!Array.isArray(node.children) || node.children.length !== 1) continue
+    const onlyChild = state.components.get(node.children[0])
+    if (onlyChild?.component === 'Stack' && onlyChild.props?.direction !== 'row' && Array.isArray(onlyChild.children)) {
+      expandedCardChildren.set(node.id, onlyChild.children)
       if (refCount.get(onlyChild.id) === 1) {
         collapsedIds.add(onlyChild.id)
       }
@@ -49,7 +64,35 @@ function analyzeComponentTree(state: SurfaceState): TreeAnalysis {
   return { nestedCards, expandedCardChildren, collapsedIds }
 }
 
-/** Build a standalone snapshot and retain the paths that need scalar values on submission. */
+const RESERVED_COPY_KEYS = new Set([
+  'id',
+  'component',
+  '@catalogId',
+  '@checks',
+  'props',
+  'action',
+  '@when',
+  'when',
+  'lockMode',
+])
+
+function flatPropsOf(node: A2UIComponentNode): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (isRecord(node.props)) Object.assign(out, node.props)
+  for (const [k, v] of Object.entries(node)) {
+    if (RESERVED_COPY_KEYS.has(k) || v === undefined) continue
+    out[k] = v
+  }
+  return out
+}
+
+function readNodeProp(node: A2UIComponentNode, key: string): unknown {
+  if (key in node && node[key] !== undefined) return node[key]
+  if (isRecord(node.props) && key in node.props) return node.props[key]
+  return undefined
+}
+
+/** Build a standalone A2UI v1.0 snapshot and retain legacy Select paths needing scalar values on submission. */
 export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = 'Confirm') {
   const components: Record<string, unknown>[] = []
   let dataModel = state.dataModel
@@ -61,8 +104,11 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
   }
 
   for (const node of state.components.values()) {
-    const { id, component, props = {}, children = [] } = node
+    const { id, component } = node
+    const props = flatPropsOf(node)
     const checks = node['@checks'] ? { '@checks': node['@checks'] } : {}
+    const children = Array.isArray(node.children) ? node.children : []
+
     switch (component) {
       case 'ImageGallery':
       case 'File': {
@@ -77,10 +123,32 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
       case 'Stat':
       case 'Chart':
       case 'Badge':
+      case 'Callout':
+      case 'Progress':
+      case 'Steps':
+      case 'KeyValue':
+      case 'Quiz': {
         components.push({ ...props, id, component, '@catalogId': DATA_CATALOG_ID })
         break
+      }
       case 'Card': {
-        const cardChildren = expandedCardChildren.get(id) ?? children
+        // Native A2UI v1.0 Card uses single `child` string
+        if (typeof node.child === 'string' && !Array.isArray(node.children) && !props.title && !props.subtitle) {
+          const isNested = nestedCards.has(id)
+          if (isNested) {
+            components.push({ id, component: 'Column', children: [node.child] })
+          } else {
+            components.push({
+              id,
+              component: 'Card',
+              child: node.child,
+              ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+            })
+          }
+          break
+        }
+
+        const cardChildren = expandedCardChildren.get(id) ?? (typeof node.child === 'string' ? [node.child] : children)
         const content: string[] = []
         const isNested = nestedCards.has(id)
         if (props.title || props.subtitle) {
@@ -108,36 +176,112 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
       }
       case 'Stack':
         if (collapsedIds.has(id)) break
-        components.push({ id, component: props.direction === 'row' ? 'Row' : 'Column', children })
+        components.push({
+          id,
+          component: props.direction === 'row' ? 'Row' : 'Column',
+          children,
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+        })
         break
+      case 'Row':
+      case 'Column':
+      case 'List': {
+        const out: Record<string, unknown> = { id, component }
+        if (Array.isArray(node.children) || isRecord(node.children)) {
+          out.children = node.children
+        } else {
+          out.children = []
+        }
+        if (props.justify !== undefined) out.justify = props.justify
+        if (props.align !== undefined) out.align = props.align
+        if (component === 'List' && props.direction !== undefined) out.direction = props.direction
+        if (typeof props.weight === 'number') out.weight = props.weight
+        components.push(out)
+        break
+      }
       case 'Tabs': {
-        const labels = Array.isArray(props.labels) ? props.labels : []
-        const tabs = children.map((child, i) => ({ child, title: labels[i] ?? String(i + 1) }))
-        components.push({ id, component, tabs })
+        if (Array.isArray(node.tabs) && node.tabs.length > 0) {
+          components.push({
+            id,
+            component: 'Tabs',
+            tabs: node.tabs,
+            ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+          })
+        } else {
+          const labels = Array.isArray(props.labels) ? props.labels : []
+          const tabs = children.map((child, i) => ({ child, title: labels[i] ?? String(i + 1) }))
+          components.push({ id, component: 'Tabs', tabs })
+        }
+        break
+      }
+      case 'Modal': {
+        if (typeof node.trigger === 'string' && typeof node.content === 'string') {
+          components.push({
+            id,
+            component: 'Modal',
+            trigger: node.trigger,
+            content: node.content,
+            ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+          })
+        }
         break
       }
       case 'Divider':
-        components.push({ id, component })
+        components.push({
+          id,
+          component: 'Divider',
+          ...(props.axis === 'vertical' || props.axis === 'horizontal' ? { axis: props.axis } : {}),
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+        })
         break
       case 'Text': {
-        const variant = props.variant
-        if (variant === 'h1' || variant === 'h2' || variant === 'caption' || variant === 'muted') {
+        const variant = readNodeProp(node, 'variant')
+        if (variant === 'h1' || variant === 'h2' || variant === 'h3' || variant === 'muted') {
           components.push({ ...props, id, component: 'StyledText', '@catalogId': DATA_CATALOG_ID })
         } else {
           components.push({
             id,
             component: 'Text',
             text: props.text ?? '',
-            variant: 'body',
+            variant: variant === 'caption' ? 'caption' : 'body',
+            ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
           })
         }
         break
       }
+      case 'Icon':
+      case 'Image':
+      case 'Video':
+      case 'AudioPlayer': {
+        components.push({ ...props, id, component })
+        break
+      }
       case 'Button': {
-        const child = addText(`${id}_label`, props.label ?? node.action?.label ?? defaultButtonLabel)
-        const event = { name: node.action?.event, context: node.action?.context ?? {} }
-        const variant = props.variant === 'secondary' ? 'default' : 'primary'
-        components.push({ id, component, child, variant, action: { event }, ...checks })
+        const child = typeof node.child === 'string'
+          ? node.child
+          : addText(`${id}_label`, props.label ?? node.action?.label ?? defaultButtonLabel)
+        const extracted = extractActionEvent(node.action)
+        const event = extracted
+          ? { name: extracted.name, context: extracted.context }
+          : { name: undefined, context: {} }
+        const rawVariant = props.variant
+        const variant =
+          rawVariant === 'primary'
+            ? 'primary'
+            : rawVariant === 'borderless'
+              ? 'borderless'
+              : rawVariant === 'secondary' || rawVariant === 'default'
+                ? 'default'
+                : 'primary'
+        components.push({
+          id,
+          component: 'Button',
+          child,
+          variant,
+          action: { event },
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+          ...checks,
+        })
         break
       }
       case 'CheckList': {
@@ -151,6 +295,50 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
           return child
         })
         components.push({ id, component: 'Column', children: ids })
+        break
+      }
+      case 'CheckBox': {
+        const path = isBinding(props.value) ? props.value['@path'] : undefined
+        if (path && getByJsonPointer(dataModel, path) === undefined) {
+          dataModel = setByJsonPointer(dataModel, path, false)
+        }
+        components.push({
+          id,
+          component: 'CheckBox',
+          label: props.label ?? '',
+          value: props.value ?? (path ? { '@path': path } : false),
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+          ...checks,
+        })
+        break
+      }
+      case 'ChoicePicker': {
+        const out: Record<string, unknown> = {
+          id,
+          component: 'ChoicePicker',
+          options: Array.isArray(props.options) ? props.options : [],
+          ...(props.label !== undefined ? { label: props.label } : {}),
+          ...(props.variant !== undefined ? { variant: props.variant } : {}),
+          ...(props.displayStyle !== undefined ? { displayStyle: props.displayStyle } : {}),
+          ...(props.filterable !== undefined ? { filterable: props.filterable } : {}),
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+          ...checks,
+        }
+        if (isBinding(props.value)) {
+          const path = props.value['@path']
+          const val = getByJsonPointer(dataModel, path)
+          if (val === undefined) {
+            dataModel = setByJsonPointer(dataModel, path, [])
+          } else if (!Array.isArray(val)) {
+            dataModel = setByJsonPointer(dataModel, path, val === null || val === '' ? [] : [val])
+          }
+          out.value = { '@path': path }
+        } else if (props.value !== undefined) {
+          out.value = Array.isArray(props.value) ? props.value : [props.value]
+        } else {
+          out.value = []
+        }
+        components.push(out)
         break
       }
       case 'Select': {
@@ -168,6 +356,25 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
         })
         break
       }
+      case 'DateTimeInput': {
+        const out: Record<string, unknown> = {
+          id,
+          component: 'DateTimeInput',
+          value: props.value ?? '',
+          ...(props.label !== undefined ? { label: props.label } : {}),
+          ...(props.enableDate !== undefined ? { enableDate: props.enableDate } : {}),
+          ...(props.enableTime !== undefined ? { enableTime: props.enableTime } : {}),
+          ...(props.min !== undefined ? { min: props.min } : {}),
+          ...(props.max !== undefined ? { max: props.max } : {}),
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
+          ...checks,
+        }
+        if (isBinding(props.value) && getByJsonPointer(dataModel, props.value['@path']) === undefined) {
+          dataModel = setByJsonPointer(dataModel, props.value['@path'], '')
+        }
+        components.push(out)
+        break
+      }
       case 'TextField':
       case 'Slider': {
         const slider = component === 'Slider'
@@ -177,14 +384,26 @@ export function buildOfficialMessage(state: SurfaceState, defaultButtonLabel = '
         if (getByJsonPointer(dataModel, path) === undefined) {
           dataModel = setByJsonPointer(dataModel, path, slider ? min : '')
         }
-        const steps = Math.max(1, Math.round((max - min) / Number(props.step ?? 1)))
+        const rawStep = Number(props.step ?? 1)
+        const steps = Number.isFinite(props.steps)
+          ? Number(props.steps)
+          : Math.max(1, Math.round((max - min) / (rawStep > 0 ? rawStep : 1)))
         components.push({
           id,
           component,
           label: props.label ?? '',
           value: { '@path': path },
+          ...(typeof props.weight === 'number' ? { weight: props.weight } : {}),
           ...checks,
-          ...(slider ? { min, max, steps } : { placeholder: props.placeholder ?? '' }),
+          ...(slider
+            ? { min, max, steps }
+            : {
+                placeholder: props.placeholder ?? '',
+                ...(props.variant === 'longText' || props.variant === 'number' || props.variant === 'shortText'
+                  ? { variant: props.variant }
+                  : {}),
+                ...(typeof props.validationRegexp === 'string' ? { validationRegexp: props.validationRegexp } : {}),
+              }),
         })
         break
       }

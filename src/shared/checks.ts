@@ -5,6 +5,17 @@ import {
   OrImplementation,
   V10_VALIDATION_FUNCTION_IMPLEMENTATIONS,
 } from '@a2ui/web_core/v1_0'
+import {
+  EqImplementation,
+  GteImplementation,
+  GtImplementation,
+  InListImplementation,
+  IsEmptyImplementation,
+  LteImplementation,
+  LtImplementation,
+  NeqImplementation,
+  NotEmptyImplementation,
+} from './functions.js'
 import type { A2UICheck } from './types.js'
 
 export const checkFunctions = [
@@ -12,6 +23,15 @@ export const checkFunctions = [
   AndImplementation,
   OrImplementation,
   NotImplementation,
+  EqImplementation,
+  NeqImplementation,
+  GtImplementation,
+  GteImplementation,
+  LtImplementation,
+  LteImplementation,
+  InListImplementation,
+  IsEmptyImplementation,
+  NotEmptyImplementation,
 ]
 
 export function parseChecks(raw: unknown): A2UICheck[] | null {
@@ -45,6 +65,13 @@ function isExpression(value: unknown): value is A2UICheck['condition'] {
     return args.values.every(item => typeof item === 'boolean' || isExpression(item))
   }
   if ('pattern' in args && typeof args.pattern === 'string' && !analyzeRegex(args.pattern).ok) return false
-  if (!('value' in args)) return false
-  return typeof args.value !== 'object' || args.value === null || isExpression(args.value)
+  if ('value' in args) {
+    return typeof args.value !== 'object' || args.value === null || isExpression(args.value)
+  }
+  if ('left' in args && 'right' in args) {
+    const okLeft = typeof args.left !== 'object' || args.left === null || isExpression(args.left)
+    const okRight = typeof args.right !== 'object' || args.right === null || isExpression(args.right)
+    return okLeft && okRight
+  }
+  return false
 }

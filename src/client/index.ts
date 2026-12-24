@@ -25,3 +25,12 @@ export {
   LensErrorBoundary,
   LensSurface,
 } from './surface.js'
+export {
+  buildOfficialThemeCss,
+  buildThemeVariables,
+  LENS_THEME_PRESETS,
+  resolveThemePreset,
+  type LensHostVarMap,
+  type LensPaletteTokens,
+  type LensThemePreset,
+} from './theme.js'

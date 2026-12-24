@@ -7,20 +7,27 @@ import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { lensSurfaceDefinition, lensTurnDefinition } from '../src/client/records.js'
 import * as lens from '../src/runtime/index.js'
-import { requestsLiteralOutput } from '../src/runtime/structured.js'
 import { DEBUG, startDiagnostics } from '../src/runtime/logger.js'
 import { MAIN_AGENT_LENS_PROMPT } from '../src/runtime/prompts.js'
 import { LENS_EVENT_TYPES, MVP_CATALOG_ID } from '../src/shared/types.js'
 
+const medium = 'medium' as NonNullable<GenerateOptions['reasoningEffort']>
+const high = 'high' as NonNullable<GenerateOptions['reasoningEffort']>
+const low = 'low' as NonNullable<GenerateOptions['reasoningEffort']>
+
 class ScriptedAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
+  efforts = [low, medium, high]
 
   constructor(private readonly responses: readonly string[]) {
     super()
   }
 
   override async resolveModel(provider: string, model: string) {
-    return { provider, id: model, name: model }
+    return {
+      provider, id: model, name: model,
+      reasoning: { efforts: this.efforts.map(id => ({ id, name: id })) },
+    }
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -69,11 +76,11 @@ function collectDiagnostics(ctx: Context) {
   return entries
 }
 
-async function createSession(responses: string[], fallbackTimeoutMs = 120_000) {
+async function createSession(responses: string[], fallbackTimeoutMs = 120_000, sidecarRepair = false) {
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
   await mountAgentLoopTestDependencies(ctx)
-  const fiber = await ctx.plugin(lens, { passthroughMaxChars: 0, fallbackTimeoutMs })
+  const fiber = await ctx.plugin(lens, { passthroughMaxChars: 0, fallbackTimeoutMs, sidecarRepair })
   const harness = await mountAgentLoopTestHarness(ctx)
   const adapter = new ScriptedAdapter(responses)
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -85,7 +92,7 @@ async function createSession(responses: string[], fallbackTimeoutMs = 120_000) {
   }
   const generation = (generationEnabled: boolean) =>
     fiber.update({ passthroughMaxChars: 0, fallbackTimeoutMs, generationEnabled })
-  return { send, agent, adapter, records, ctx, generation }
+  return { send, agent, adapter, records, ctx, generation, fiber }
 }
 
 const meta = { type: 'meta', shouldRender: true, mode: 'collapse' }
@@ -216,7 +223,9 @@ describe('新版宿主集成', () => {
     await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
     const before = agent.session.deriveMessages()
     ctx.systemPrompt.context({ name: 'directory', order: 0, text: '新增上下文' })
+    agent.model.select({ provider: 'mock', model: 'test', reasoningEffort: low })
     await send('<lens>数量改成二</lens>')
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual([undefined, medium, medium])
     expect(adapter.requests).toHaveLength(3)
     const payload = JSON.parse(adapter.requests[2].messages[0].content[0].text)
     expect(payload).toMatchObject({
@@ -283,6 +292,12 @@ describe('新版宿主集成', () => {
     await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
     expect(adapter.requests).toHaveLength(4)
     expect(adapter.requests[1].messages.some(message => message.role === 'tool')).toBe(true)
+    for (const request of adapter.requests.slice(0, 3)) {
+      const system = request.messages.find(message => message.role === 'system')
+      expect(system?.content).toEqual(expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining(MAIN_AGENT_LENS_PROMPT) }),
+      ]))
+    }
     expect(JSON.stringify(adapter.requests.slice(0, 3).map(r => r.messages))).not.toMatch(/<\/?lens>|使用卡片/)
     expect(JSON.parse(adapter.requests[3].messages[0].content[0].text)).toMatchObject({
       hint: 'table', lensInstructions: '使用卡片', assistantText: '总计两笔',
@@ -340,6 +355,30 @@ describe('新版宿主集成', () => {
     expect(records().some(e => e.type === LENS_EVENT_TYPES.displayOverride)).toBe(false)
   })
 
+  it('宿主追加前端技能目录后，主模型仍先收到交付规则，辅助模型仅收到业务问题', async () => {
+    const { ctx, send, adapter, records } = await createSession([
+      '<!--ui:table-->服务运行报表', lines(meta, create, components),
+    ])
+    const catalog = '<available_skills>网页开发：表格、表单、筛选</available_skills>'
+    ctx.systemPrompt.context({ name: 'catalog', order: 0, text: catalog })
+    const query = '整理一份 6 个微服务的运行报表，要求能搜索筛选并带合计行'
+    await send(query)
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    const messages = adapter.requests[0].messages
+    const system = messages.findIndex(message => message.role === 'system')
+    const reminder = messages.findIndex(message =>
+      message.role === 'user' && message.content.some(block => block.type === 'text' && block.text.includes(catalog)),
+    )
+    expect(system).toBeGreaterThanOrEqual(0)
+    expect(reminder).toBeGreaterThan(system)
+    expect(messages[system].content).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining(MAIN_AGENT_LENS_PROMPT) }),
+    ]))
+    const payload = JSON.parse(adapter.requests[1].messages[0].content[0].text)
+    expect(payload).toMatchObject({ hint: 'table', userQuery: query, assistantText: '服务运行报表' })
+    expect(JSON.stringify(payload)).not.toContain(catalog)
+  })
+
   it('首次请求包含交付规则，用户确认后才生成消息内表单', async () => {
     const { send, adapter, records } = await createSession([
       '你希望在对话中填写，还是生成独立网页？',
@@ -361,13 +400,18 @@ describe('新版宿主集成', () => {
     expect(payload.assistantText.trimStart()).toBe('填写姓名后提交')
   })
 
-  it('文件交付说明中的验收清单标记不会触发界面模型', async () => {
-    const { send, adapter, records } = await createSession([
-      '已生成报名网页。\n\n<!--ui:checklist-->\n- [x] 姓名和邮箱',
-    ])
-    await send('生成可独立打开的报名网页')
-    expect(adapter.requests).toHaveLength(1)
-    expect(records()).toEqual([])
+  it('提交时识别第 3 行的标记，保留说明、表格和原始消息', async () => {
+    const intro = '以下为六个服务的统计结果。\n\n'
+    const body = '| 服务 | QPS |\n| --- | ---: |\n| order | 8650 |'
+    const reply = intro + '<!--ui:table-->\n' + body
+    const { send, agent, adapter, records } = await createSession([reply, lines(meta, create, components)])
+    await send('生成可搜索的服务表格')
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    expect(adapter.requests).toHaveLength(2)
+    expect(JSON.parse(adapter.requests[1].messages[0].content[0].text)).toMatchObject({
+      userQuery: '生成可搜索的服务表格', assistantText: intro + body, hint: 'table',
+    })
+    expect(agent.session.deriveMessages().at(-1).content[0].text).toBe(reply)
   })
 
   it('普通对话不生成插件记录', async () => {
@@ -465,6 +509,50 @@ describe('新版宿主集成', () => {
     expect(records().some(record => record.data.final)).toBe(false)
   })
 
+  it.each([
+    { efforts: [low, medium, high], expected: medium },
+    { efforts: [low, high], expected: low },
+    { efforts: [high], expected: high },
+  ])('按辅助模型支持的档位选择 $expected', async ({ efforts, expected }) => {
+    const { agent, send, adapter, records } = await createSession([
+      '<!--ui:table-->报表', lines(meta, create, components),
+    ])
+    adapter.efforts = efforts
+    agent.model.select({ provider: 'mock', model: 'test', reasoningEffort: high })
+    await send('展示报表')
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual([high, expected])
+  })
+
+  it('独立辅助模型没有匹配档位时保留其默认设置', async () => {
+    const { ctx, fiber, agent, send, adapter, records } = await createSession(['<!--ui:table-->报表'])
+    const sidecar = new ScriptedAdapter([lines(meta, create, components)])
+    sidecar.efforts = ['minimal' as NonNullable<GenerateOptions['reasoningEffort']>]
+    ctx.llm.registerAdapter(['other'], sidecar)
+    await fiber.update({ sidecarModel: 'other/ui' })
+    agent.model.select({ provider: 'mock', model: 'test', reasoningEffort: high })
+    await send('展示报表')
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual([high])
+    expect(sidecar.requests.map(request => request.reasoningEffort)).toEqual([undefined])
+  })
+
+  it('sidecarRepair 开启时自动携带诊断信息完成一次修复重试', async () => {
+    const broken = { createSurface: { surfaceId: 's', catalogId: MVP_CATALOG_ID, components: [{ id: 'orphan', component: 'Text', text: 'x' }] } }
+    const fixed = { createSurface: { surfaceId: 's', catalogId: MVP_CATALOG_ID, components: [{ id: 'root', component: 'Text', text: 'ok' }] } }
+    const { send, records, adapter, agent } = await createSession(
+      ['<!--ui:auto-->总览', lines(meta, broken), lines(meta, fixed)],
+      120_000,
+      true,
+    )
+    agent.model.select({ provider: 'mock', model: 'test', reasoningEffort: high })
+    await send('总览')
+    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
+    expect(adapter.requests).toHaveLength(3)
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual([high, medium, medium])
+    expect(JSON.parse(adapter.requests[2].messages[0].content[0].text)).toHaveProperty('repairError')
+  })
+
   it('子模型拒绝或未生成根节点时只回退原文', async () => {
     const reply = '<!--ui:table-->正文'
     const { send, records } = await createSession([
@@ -478,11 +566,13 @@ describe('新版宿主集成', () => {
   })
 })
 
-describe('无界面标记的结构化回复', () => {
+describe('只由首行标记或显式指令触发界面', () => {
   const table = '已完成查询。\n\n| 日期 | 天气 |\n| :--- | ---: |\n| 周六 | 雨 |'
 
-  it('最终提交后只转换一次，保留原始表格和用户问题', async () => {
-    const { send, adapter, records } = await createSession([table, lines(meta, create, components)])
+  const marked = '<!--ui:table-->\n' + table
+
+  it('带标记的表格只转换一次，保留原始表格和用户问题', async () => {
+    const { send, adapter, records } = await createSession([marked, lines(meta, create, components)])
     await send('查询杭州天气，整理成表格')
     await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
     expect(adapter.requests).toHaveLength(2)
@@ -491,10 +581,10 @@ describe('无界面标记的结构化回复', () => {
     })
   })
 
-  it('多章节结合本轮真实图片交付触发，下一轮不复用图片信号', async () => {
+  it('多章节和真实图片交付均不触发转换', async () => {
     const reply = '## 出行建议\n优先地铁\n## 穿衣建议\n携带雨衣'
     const { send, agent, ctx, records, adapter } = await createSession([
-      'tool', reply, lines(meta, create, components), reply,
+      'tool', reply, reply,
     ])
     ctx.tools.register({
       name: 'orders', description: '保存天气截图', parameters: { type: 'object', properties: {} },
@@ -507,11 +597,9 @@ describe('无界面标记的结构化回复', () => {
       },
     })
     await send('查询天气并保存截图')
-    await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
-    expect(JSON.parse(adapter.requests[2].messages[0].content[0].text).hint).toBe('auto')
     await send('重新描述建议')
-    expect(adapter.requests).toHaveLength(4)
-    expect(records().every(record => record.data.turn === 1)).toBe(true)
+    expect(adapter.requests).toHaveLength(3)
+    expect(records()).toEqual([])
   })
 
   it.each([
@@ -521,7 +609,7 @@ describe('无界面标记的结构化回复', () => {
     [lines(meta), 'sidecar_missing_surface'],
     [lines(meta) + '\n{', 'sidecar_invalid_json'],
   ])('classifies unusable output without logging its contents (%s)', async (output, reason) => {
-    const { ctx, records, send } = await createSession([table, output])
+    const { ctx, records, send } = await createSession([marked, output])
     const entries = collectDiagnostics(ctx)
     await send('不要读取页面源码，请汇总结果')
     await vi.waitFor(() => expect(records().at(-1)?.data.reason).toBe(reason))
@@ -531,28 +619,31 @@ describe('无界面标记的结构化回复', () => {
     expect(entries[0]).not.toMatch(/private|页面源码|createSurface/)
   })
 
-  it('distinguishes source access restrictions from literal code deliverables', () => {
-    expect(requestsLiteralOutput('不要读取页面源码')).toBe(false)
-    expect(requestsLiteralOutput('请给出完整的源代码')).toBe(true)
-    expect(requestsLiteralOutput('Do not read page source code')).toBe(false)
-    expect(requestsLiteralOutput('Return the full source code')).toBe(true)
-  })
-
-  it('跳过纯文本、源码要求和代码围栏中的示例表格', async () => {
-    const { send, adapter, records } = await createSession([table, table, '~~~md\n' + table + '\n~~~'])
-    await send('以纯文本回复')
-    await send('只返回 Markdown 源码')
-    await send('演示语法')
-    expect(adapter.requests).toHaveLength(3)
+  it.each([
+    table,
+    '## 天气\n' + table + '\n## 出行\n带伞',
+    '~~~md\n' + table + '\n~~~',
+    '示例：' + marked,
+    '示例：\n<!--ui:table--> 同行说明',
+    '```html\n' + marked + '\n```',
+    '示例：\n~~~md\n' + marked + '\n~~~',
+    '<!--ui:unknown-->\n' + table,
+  ])('没有有效标记时保留正文，不调用辅助模型 %s', async reply => {
+    const { send, agent, adapter, records } = await createSession([reply])
+    await send('请展示交互式天气报表')
+    expect(adapter.requests).toHaveLength(1)
     expect(records()).toEqual([])
+    expect(agent.session.deriveMessages().at(-1).content[0].text).toBe(reply)
   })
 
-  it('混合内容使用自动提示，界面模型可拒绝转换', async () => {
-    const reply = '## 天气\n' + table + '\n## 出行\n带伞'
+  it('运行时不按用户措辞拦截标记，辅助模型可以拒绝误标的回复', async () => {
+    const reply = '<!--ui:auto-->\n' + table
     const { send, adapter, records } = await createSession([reply, lines({ type: 'meta', shouldRender: false })])
-    await send('天气和出行建议')
+    await send('只返回 Markdown 源码')
     await vi.waitFor(() => expect(records().at(-1)?.data.reason).toBe('sidecar_declined_render'))
-    expect(JSON.parse(adapter.requests[1].messages[0].content[0].text).hint).toBe('auto')
+    expect(JSON.parse(adapter.requests[1].messages[0].content[0].text)).toMatchObject({
+      hint: 'auto', userQuery: '只返回 Markdown 源码', assistantText: table,
+    })
     expect(records().some(record => record.data.final)).toBe(false)
   })
 })

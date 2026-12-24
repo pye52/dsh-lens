@@ -1,10 +1,12 @@
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { startDiagnostics } from './logger.js'
 import { applyA2UIMessage, createEmptySurfaceState, type SurfaceState } from '../shared/reducer.js'
-import { isRecord, validateA2UIMessage, validateSidecarMeta } from '../shared/schema.js'
+import { isRecord, parseComponentsWithDiagnostics, validateA2UIMessage, validateSidecarMeta } from '../shared/schema.js'
 import type {
   A2UIMessage,
   LensConfig,
   LensHintType,
+  LensSkillMode,
   LensSurfaceEvent,
   SidecarMetaFrame,
 } from '../shared/types.js'
@@ -15,6 +17,7 @@ export interface SidecarLlmClient {
   streamText(params: {
     provider?: string
     model?: string
+    reasoningEffort?: ReasoningEffortId
     system: string
     user: string
     signal: AbortSignal
@@ -25,6 +28,12 @@ export interface SidecarLlmClient {
 export type SidecarOutputChunk =
   | { kind: 'meta'; meta: SidecarMetaFrame }
   | { kind: 'a2ui'; surfaceId: string; message: A2UIMessage }
+
+const RECOVERABLE_REPAIR_ERRORS = new Set([
+  'invalid_surface_components',
+  'missing_surface_root',
+  'unknown_surface',
+])
 
 export class LensSidecar {
   private readonly surfaces = new Map<string, SurfaceState>()
@@ -66,12 +75,19 @@ export class LensSidecar {
     updateOnly?: boolean
     assistantText: string
     hint: LensHintType
+    skillMode?: LensSkillMode
+    sidecarRepair?: boolean
     provider?: string
     model?: string
+    reasoningEffort?: ReasoningEffortId
     signal: AbortSignal
     diagnostics?: ReturnType<typeof startDiagnostics>
   }): AsyncGenerator<SidecarOutputChunk> {
-    const userPayload = JSON.stringify({
+    const system = buildSidecarSystemPrompt({
+      hint: input.hint,
+      skillMode: input.skillMode ?? this.config.skillMode,
+    })
+    const basePayload = {
       hint: input.hint,
       userQuery: input.userQuery,
       assistantText: input.assistantText,
@@ -83,89 +99,193 @@ export class LensSidecar {
         dataModel: state.dataModel,
         ...(input.lensInstructions ? { components: [...state.components.values()] } : {}),
       })),
-    })
+    }
 
-    const stream = this.llm.streamText({
-      provider: input.provider ?? this.config.sidecarProvider,
-      model: input.model ?? this.config.sidecarModel,
-      system: buildSidecarSystemPrompt(),
-      user: userPayload,
-      signal: input.signal,
-      diagnostics: input.diagnostics,
-    })
+    const allowRepair =
+      (input.sidecarRepair ?? this.config.sidecarRepair ?? true) && !input.updateOnly
 
-    let lineBuffer = ''
-    let gotMeta = false
-    const pending: A2UIMessage[] = []
+    const runAttempt = async function* (
+      self: LensSidecar,
+      userPayload: string,
+      capture: {
+        raw: string
+        detail: string
+        pending: A2UIMessage[]
+        emittedSurfaceId?: string
+        invalidIds: string[]
+      },
+      isRepair = false,
+      forceSurfaceId?: string,
+    ): AsyncGenerator<SidecarOutputChunk> {
+      const stream = self.llm.streamText({
+        provider: input.provider ?? self.config.sidecarProvider,
+        model: input.model ?? self.config.sidecarModel,
+        reasoningEffort: input.reasoningEffort,
+        system,
+        user: userPayload,
+        signal: input.signal,
+        diagnostics: input.diagnostics,
+      })
 
-    const processLine = (rawLine: string): { chunk?: SidecarOutputChunk; stop?: boolean } => {
-      const line = rawLine.trim()
-      if (!line || line.startsWith('```')) return {}
+      let lineBuffer = ''
+      let gotMeta = false
 
-      const parsed = safeParseJson(line)
-      input.diagnostics?.jsonLine(parsed !== undefined)
-      if (parsed === undefined) return {}
+      const processLine = (rawLine: string): { chunk?: SidecarOutputChunk; stop?: boolean } => {
+        const line = rawLine.trim()
+        if (!line || line.startsWith('```')) return {}
 
-      if (!gotMeta) {
-        const meta = validateSidecarMeta(parsed)
-        if (meta) {
-          gotMeta = true
-          return { chunk: { kind: 'meta', meta }, stop: !meta.shouldRender }
+        const parsed = safeParseJson(line)
+        input.diagnostics?.jsonLine(parsed !== undefined)
+        if (parsed === undefined) return {}
+
+        if (!gotMeta) {
+          const meta = validateSidecarMeta(parsed)
+          if (meta) {
+            gotMeta = true
+            return { chunk: { kind: 'meta', meta }, stop: !meta.shouldRender }
+          }
+        }
+
+        if (!gotMeta) return {}
+        const msg = validateA2UIMessage(parsed)
+        if (!msg && isRecord(parsed) && ('createSurface' in parsed || 'updateComponents' in parsed)) {
+          const rawComps = isRecord(parsed)
+            ? isRecord(parsed.createSurface)
+              ? parsed.createSurface.components
+              : isRecord(parsed.updateComponents)
+                ? parsed.updateComponents.components
+                : undefined
+            : undefined
+          if (Array.isArray(rawComps)) {
+            const diag = parseComponentsWithDiagnostics(rawComps)
+            if (diag.dropped.length) {
+              capture.detail = diag.dropped
+                .map(d => `${d.id ?? `#${d.index}`}(${d.component ?? '?'}): ${d.reason}`)
+                .join('; ')
+            }
+          }
+          throw new Error('invalid_surface_components')
+        }
+        if (msg) {
+          if (input.updateOnly && ('createSurface' in msg || 'deleteSurface' in msg)) {
+            throw new Error('update_only')
+          }
+          let outMsg = msg
+          const rawComps = isRecord(parsed)
+            ? isRecord(parsed.createSurface)
+              ? parsed.createSurface.components
+              : isRecord(parsed.updateComponents)
+                ? parsed.updateComponents.components
+                : undefined
+            : undefined
+          const msgComps = 'createSurface' in outMsg
+            ? outMsg.createSurface.components
+            : 'updateComponents' in outMsg
+              ? outMsg.updateComponents.components
+              : undefined
+          if (Array.isArray(rawComps) && Array.isArray(msgComps) && rawComps.length > msgComps.length) {
+            const diag = parseComponentsWithDiagnostics(rawComps)
+            for (const d of diag.dropped) {
+              if (d.reason === 'invalid_component_id') {
+                capture.invalidIds.push(d.id ?? `#${d.index}`)
+              }
+            }
+          }
+          if (forceSurfaceId && extractSurfaceId(outMsg) !== forceSurfaceId) {
+            outMsg = rewriteSurfaceId(outMsg, forceSurfaceId)
+          }
+          const surfaceId = extractSurfaceId(outMsg)
+          capture.emittedSurfaceId ??= surfaceId
+          capture.pending.push(outMsg)
+          return { chunk: { kind: 'a2ui', surfaceId, message: outMsg } }
+        }
+        return {}
+      }
+
+      for await (const chunk of stream) {
+        if (input.signal.aborted) return
+        if (capture.raw.length < 8000) capture.raw += chunk
+        lineBuffer += chunk
+        let nl = lineBuffer.indexOf('\n')
+        while (nl !== -1) {
+          const line = lineBuffer.slice(0, nl)
+          lineBuffer = lineBuffer.slice(nl + 1)
+          nl = lineBuffer.indexOf('\n')
+          const res = processLine(line)
+          if (res.chunk) yield res.chunk
+          if (res.stop) return
         }
       }
 
-      if (!gotMeta) return {}
-      const msg = validateA2UIMessage(parsed)
-      if (!msg && isRecord(parsed) && ('createSurface' in parsed || 'updateComponents' in parsed)) {
+      if (input.signal.aborted) return
+      const tail = lineBuffer.trim()
+      if (tail) {
+        const res = processLine(tail)
+        if (res.chunk) yield res.chunk
+      }
+
+      if (input.signal.aborted) return
+      if (!isRepair && allowRepair && capture.invalidIds.length > 0) {
+        capture.detail = `Invalid component IDs (must use letters, digits, underscores only): ${capture.invalidIds.join(', ')}`
         throw new Error('invalid_surface_components')
       }
-      if (msg) {
-        if (input.updateOnly && ('createSurface' in msg || 'deleteSurface' in msg)) {
-          throw new Error('update_only')
+      if (!capture.pending.length) return
+      const id = extractSurfaceId(capture.pending[0])
+      const current = self.surfaces.get(id)
+      const created = capture.pending.find(msg => 'createSurface' in msg)
+      if (!created && !current) throw new Error('unknown_surface')
+      if (created) {
+        const root = created.createSurface.root ?? 'root'
+        const hasRoot = capture.pending.some(message => {
+          if ('createSurface' in message) return message.createSurface.components?.some(c => c.id === root)
+          if ('updateComponents' in message) return message.updateComponents.components.some(c => c.id === root)
+          return false
+        })
+        if (!hasRoot) {
+          capture.detail = `missing root component with id "${root}"`
+          throw new Error('missing_surface_root')
         }
-        const surfaceId = extractSurfaceId(msg)
-        pending.push(msg)
-        return { chunk: { kind: 'a2ui', surfaceId, message: msg } }
       }
-      return {}
+      self.applyBatch(id, capture.pending)
     }
 
-    for await (const chunk of stream) {
-      if (input.signal.aborted) return
-      lineBuffer += chunk
-      let nl = lineBuffer.indexOf('\n')
-      while (nl !== -1) {
-        const line = lineBuffer.slice(0, nl)
-        lineBuffer = lineBuffer.slice(nl + 1)
-        nl = lineBuffer.indexOf('\n')
-        const res = processLine(line)
-        if (res.chunk) yield res.chunk
-        if (res.stop) return
+    const firstCapture: {
+      raw: string
+      detail: string
+      pending: A2UIMessage[]
+      emittedSurfaceId?: string
+      invalidIds: string[]
+    } = { raw: '', detail: '', pending: [], invalidIds: [] }
+    try {
+      yield* runAttempt(this, JSON.stringify(basePayload), firstCapture, false)
+    } catch (err) {
+      const code = err instanceof Error ? err.message : ''
+      if (!allowRepair || input.signal.aborted || !RECOVERABLE_REPAIR_ERRORS.has(code)) {
+        throw err
       }
-    }
-
-    if (input.signal.aborted) return
-    const tail = lineBuffer.trim()
-    if (tail) {
-      const res = processLine(tail)
-      if (res.chunk) yield res.chunk
-    }
-
-    if (!pending.length || input.signal.aborted) return
-    const id = extractSurfaceId(pending[0])
-    const current = this.surfaces.get(id)
-    const created = pending.find(msg => 'createSurface' in msg)
-    if (!created && !current) throw new Error('unknown_surface')
-    if (created) {
-      const root = created.createSurface.root ?? 'root'
-      const hasRoot = pending.some(message => {
-        if ('createSurface' in message) return message.createSurface.components?.some(c => c.id === root)
-        if ('updateComponents' in message) return message.updateComponents.components.some(c => c.id === root)
-        return false
+      const requiredSurfaceId = firstCapture.emittedSurfaceId
+      const repairInstruction = requiredSurfaceId
+        ? `Fix the structural/schema error above and output complete corrected compact single-line JSONL starting with {"type":"meta",...}. Reuse surfaceId "${requiredSurfaceId}".`
+        : 'Fix the structural/schema error above and output complete corrected compact single-line JSONL starting with {"type":"meta",...}.'
+      const repairPayload = JSON.stringify({
+        ...basePayload,
+        repairError: {
+          code,
+          detail: firstCapture.detail || code,
+          ...(requiredSurfaceId ? { requiredSurfaceId } : {}),
+          previousOutput: firstCapture.raw.slice(0, 4000),
+          instruction: repairInstruction,
+        },
       })
-      if (!hasRoot) throw new Error('missing_surface_root')
+      const repairCapture: {
+        raw: string
+        detail: string
+        pending: A2UIMessage[]
+        emittedSurfaceId?: string
+        invalidIds: string[]
+      } = { raw: '', detail: '', pending: [], invalidIds: [] }
+      yield* runAttempt(this, repairPayload, repairCapture, true, requiredSurfaceId)
     }
-    this.applyBatch(id, pending)
   }
 
   private applyBatch(id: string, messages: readonly A2UIMessage[], replay?: LensSurfaceEvent): void {
@@ -204,4 +324,11 @@ function extractSurfaceId(msg: A2UIMessage): string {
   if ('updateComponents' in msg) return msg.updateComponents.surfaceId
   if ('updateDataModel' in msg) return msg.updateDataModel.surfaceId
   return msg.deleteSurface.surfaceId
+}
+
+function rewriteSurfaceId(msg: A2UIMessage, surfaceId: string): A2UIMessage {
+  if ('createSurface' in msg) return { ...msg, createSurface: { ...msg.createSurface, surfaceId } }
+  if ('updateComponents' in msg) return { ...msg, updateComponents: { ...msg.updateComponents, surfaceId } }
+  if ('updateDataModel' in msg) return { ...msg, updateDataModel: { ...msg.updateDataModel, surfaceId } }
+  return { ...msg, deleteSurface: { ...msg.deleteSurface, surfaceId } }
 }

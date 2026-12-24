@@ -1,9 +1,12 @@
 import React, { Component, useEffect, useState, useSyncExternalStore } from 'react'
-import { getByJsonPointer, isBinding } from '../shared/schema.js'
+import { extractActionEvent, getByJsonPointer, isBinding } from '../shared/schema.js'
+import { collectHiddenPaths, evaluateDynamicBoolean } from '../shared/functions.js'
 import type { SurfaceStore } from '../shared/reducer.js'
-import type { A2UIActionPayload, A2UIComponentNode, LensRenderer } from '../shared/types.js'
+import type { A2UIActionPayload, A2UIComponentNode, LensHintType, LensRenderer, LensThemePresetName } from '../shared/types.js'
 import { CATALOG_REGISTRY, type FormSource } from './catalog.js'
 import { useLensT } from './locale.js'
+import { LENS_MOTION_CSS, LensSkeleton } from './skeleton.js'
+import { buildThemeVariables, cssVar } from './theme.js'
 
 type OfficialModule = typeof import('./official-adapter.js')
 declare const require: { async: (path: string) => Promise<OfficialModule> }
@@ -51,12 +54,25 @@ export class LensErrorBoundary extends Component<LensErrorBoundaryProps, LensErr
 export interface LensSurfaceProps {
   store: SurfaceStore
   renderer?: LensRenderer
+  hint?: LensHintType
+  theme?: LensThemePresetName
+  accentColor?: string
+  mainStreaming?: boolean
   onAction: (payload: A2UIActionPayload) => void | Promise<boolean>
 }
 
-export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, renderer }) => {
+export const LensSurface: React.FC<LensSurfaceProps> = ({
+  store,
+  onAction,
+  renderer,
+  hint,
+  theme,
+  accentColor,
+  mainStreaming,
+}) => {
   const t = useLensT()
   const [failed, setFailed] = useState(false)
+  const themeVars = buildThemeVariables(theme, accentColor) as React.CSSProperties
   useEffect(() => {
     if (renderer === 'official-shadow') void loadOfficial()
   }, [renderer])
@@ -69,36 +85,37 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, rende
 
   if (!snap.rootId) {
     return (
-      <div
-        style={{
-          padding: 14,
-          borderRadius: 10,
-          background: 'var(--dsw-alias-card-fill, #f6f7f9)',
-          border: '0.5px solid var(--dsw-alias-border-l2, #e5e7eb)',
-          color: 'var(--dsw-alias-label-secondary, #6b7280)',
-          fontSize: 13,
-        }}
-      >
-        {t('surface.building')}
+      <div className="dsh-lens-surface" data-lens-theme={theme ?? 'oxide'} style={themeVars}>
+        <LensSkeleton
+          hint={hint}
+          statusLabel={mainStreaming ? t('surface.drafting') : t('surface.building')}
+        />
       </div>
     )
   }
 
-  const interactionLocked = !snap.final || Boolean(snap.submittedSummary)
+  const isEditableSubmitted = Boolean(snap.submittedSummary?.startsWith('__editable__:'))
+  const displaySummary = isEditableSubmitted
+    ? snap.submittedSummary!.slice('__editable__:'.length)
+    : snap.submittedSummary
+  const interactionLocked = !snap.final || (Boolean(snap.submittedSummary) && !isEditableSubmitted)
 
   const submit = (node: A2UIComponentNode, resolvedContext: Record<string, unknown>) => {
-    if (!snap.final || snap.submittedSummary || !node.action) return
+    const extracted = extractActionEvent(node.action)
+    if (!snap.final || !extracted) return
+    if (snap.submittedSummary && !isEditableSubmitted) return
     setFailed(false)
-    const label = node.action.label ?? (node.props?.label as string | undefined) ?? node.action.event
+    const label = node.action?.label ?? (node.props?.label as string | undefined) ?? extracted.name
     const pairs = Object.entries(resolvedContext)
       .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
       .join(' · ')
     const summary = pairs ? t('surface.summaryWithContext', { label, pairs }) : label
+    const editable = node.lockMode === 'editable'
 
-    store.markSubmitted(summary)
+    store.markSubmitted(editable ? `__editable__:${summary}` : summary)
     const result = onAction({
       surfaceId: snap.surfaceId,
-      action: node.action.event,
+      action: extracted.name,
       sourceComponentId: node.id,
       timestamp: new Date().toISOString(),
       summary,
@@ -113,12 +130,13 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, rende
   }
 
   const handleTriggerAction = (node: A2UIComponentNode, data: Record<string, unknown>) => {
-    if (interactionLocked || !node.action) return
+    const extracted = extractActionEvent(node.action)
+    if (interactionLocked || !extracted) return
+    const hiddenPaths = collectHiddenPaths(snap, data)
     const resolvedContext: Record<string, unknown> = {}
-    if (node.action.context) {
-      for (const [key, val] of Object.entries(node.action.context)) {
-        resolvedContext[key] = isBinding(val) ? getByJsonPointer(data, val['@path']) : val
-      }
+    for (const [key, val] of Object.entries(extracted.context)) {
+      if (isBinding(val) && hiddenPaths.has(val['@path'])) continue
+      resolvedContext[key] = isBinding(val) ? getByJsonPointer(data, val['@path']) : val
     }
     submit(node, resolvedContext)
   }
@@ -131,13 +149,19 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, rende
     if (!node) {
       return !snap.final ? (
         <div
+          className="dsh-lens-shimmer"
           style={{
             height: 24,
             borderRadius: 6,
-            background: 'var(--dsw-alias-bg-skeleton, rgba(0, 0, 0, 0.04))',
+            background: `linear-gradient(90deg, ${cssVar.well} 25%, ${cssVar.shimmer} 50%, ${cssVar.well} 75%)`,
+            backgroundSize: '200% 100%',
           }}
         />
       ) : null
+    }
+    const condition = node['@when'] ?? node.when
+    if (condition !== undefined && !evaluateDynamicBoolean(condition, snap.dataModel)) {
+      return null
     }
     const Comp = CATALOG_REGISTRY[node.component]
     if (!Comp) return null
@@ -160,8 +184,13 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, rende
   const renderExtension = (id: string, form?: FormSource) => renderNode(id, 0, new Set(), form)
   const native = renderExtension(snap.rootId)
   return (
-    <div className="dsh-lens-surface" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {renderer === 'official-shadow' && snap.final ? (
+    <div
+      className="dsh-lens-surface"
+      data-lens-theme={theme ?? 'oxide'}
+      style={{ display: 'flex', flexDirection: 'column', gap: 8, ...themeVars }}
+    >
+      {!snap.final && <style>{LENS_MOTION_CSS}</style>}
+      {renderer === 'official-shadow' ? (
         <LensErrorBoundary fallback={native}>
           <React.Suspense fallback={native}>
             <Official
@@ -170,6 +199,8 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, rende
               onSubmit={submit}
               fallback={native}
               defaultButtonLabel={t('button.defaultLabel')}
+              theme={theme}
+              accentColor={accentColor}
             />
           </React.Suspense>
         </LensErrorBoundary>
@@ -181,29 +212,32 @@ export const LensSurface: React.FC<LensSurfaceProps> = ({ store, onAction, rende
             fontSize: 12.5,
             padding: '6px 10px',
             borderRadius: 8,
-            background: 'var(--dsw-alias-file-diff-deleted-bg, #fee2e2)',
-            color: 'var(--dsw-alias-state-error-primary, #b91c1c)',
-            border: '1px solid var(--dsw-alias-state-error-primary, #fca5a5)',
+            background: cssVar.badgeDangerBg,
+            color: cssVar.badgeDangerText,
+            border: `1px solid ${cssVar.badgeDangerText}`,
           }}
         >
           {t('surface.submitFailed')}
         </span>
       )}
       {!snap.final && (
-        <div style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary, #6b7280)' }}>{t('surface.streaming')}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: cssVar.muted }}>
+          <span className="dsh-lens-status-dot" aria-hidden="true" />
+          <span>{t('surface.streaming')}</span>
+        </div>
       )}
-      {snap.submittedSummary && (
+      {displaySummary && (
         <div
           style={{
             fontSize: 12.5,
             padding: '6px 10px',
             borderRadius: 8,
-            border: '1px solid var(--dsw-alias-border-l2, #e5e7eb)',
-            background: 'var(--dsw-alias-card-fill, #f3f4f6)',
-            color: 'var(--dsw-alias-label-secondary, #4b5563)',
+            border: `1px solid ${cssVar.border}`,
+            background: cssVar.well,
+            color: cssVar.muted,
           }}
         >
-          {t('surface.submitted', { summary: snap.submittedSummary })}
+          {t(isEditableSubmitted ? 'surface.submittedEditable' : 'surface.submitted', { summary: displaySummary })}
         </div>
       )}
     </div>
@@ -234,9 +268,9 @@ export const LensActionCapsule: React.FC<{ rawText: string }> = ({ rawText }) =>
           gap: 6,
           padding: '5px 12px',
           borderRadius: 999,
-          border: '0.5px solid var(--dsw-alias-border-l2, #e5e7eb)',
-          background: 'var(--dsw-alias-card-fill, #f6f7f9)',
-          color: 'var(--dsw-alias-label-primary, #111827)',
+          border: `1px solid ${cssVar.border}`,
+          background: cssVar.well,
+          color: cssVar.text,
           fontSize: 12.5,
           cursor: 'pointer',
         }}
@@ -251,9 +285,9 @@ export const LensActionCapsule: React.FC<{ rawText: string }> = ({ rawText }) =>
             padding: 8,
             borderRadius: 6,
             fontSize: 11.5,
-            background: 'var(--dsw-alias-markdown-code-block, #f6f7f9)',
-            color: 'var(--dsw-alias-label-primary, #111827)',
-            border: '0.5px solid var(--dsw-alias-border-l2, #e5e7eb)',
+            background: cssVar.well,
+            color: cssVar.text,
+            border: `1px solid ${cssVar.border}`,
             overflowX: 'auto',
             maxWidth: '100%',
           }}

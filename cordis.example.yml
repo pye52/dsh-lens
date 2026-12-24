@@ -5,7 +5,11 @@
       name: "./dist/runtime/index.js"
       config:
         enabled: true
+        generationEnabled: true
+        promptMode: full
+        skillMode: full
         renderer: official-shadow
+        theme: oxide
         fallbackTimeoutMs: 120000
         probeMaxChars: 24
         passthroughMaxChars: 120

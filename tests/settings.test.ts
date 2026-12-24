@@ -51,3 +51,42 @@ it('binds the standalone display switch to the live Lens form', async () => {
   await props.onChange(true)
   expect(form.set).toHaveBeenCalledWith('generationEnabled', true)
 })
+
+it('renders theme selector when value.theme is present and saves changes', async () => {
+  const slot = 'settings.general.group.display.item'
+  const form = { set: vi.fn(async () => true) }
+  const register = vi.fn()
+  const scope = {
+    effect: (run: () => void) => run(),
+    configForms: {
+      get: () => form,
+      whileServed: (_ids: string[], mount: () => void) => mount(),
+    },
+    slots: {
+      inject: (name: string, mount: () => void) => {
+        if (name === slot) mount()
+      },
+      register,
+    },
+  }
+  apply({
+    ...scope,
+    inject: (deps: string[], run: (ctx: typeof scope) => void) => {
+      if (deps.includes('configForms')) run(scope)
+    },
+    uiConversation: { events: { register() {} } },
+  } as never)
+  const [entry, View] = register.mock.calls[0]
+  const { save, saveOption, localeBridge } = entry.inject()
+  const html = renderToStaticMarkup(createElement(View, {
+    useSettings: () => ({ status: 'ready', writable: true, value: { generationEnabled: true, theme: 'oxide' } }),
+    save,
+    saveOption,
+    localeBridge,
+  }))
+  expect(html).toContain('value="oxide"')
+  expect(html).toContain('value="blue"')
+  expect(html).toContain('value="neutral"')
+  await saveOption('theme', 'blue')
+  expect(form.set).toHaveBeenCalledWith('theme', 'blue')
+})

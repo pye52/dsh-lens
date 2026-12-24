@@ -1,11 +1,13 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { csvEscapeCell } from './theme.js'
+import { typography } from './typography.js'
 
 type Point = { label: string; value: number }
 type Props = {
   data: Point[]
   kind: 'line' | 'bar'
   colors: { text: string; muted: string; border: string; bg: string }
-  palette: string[]
+  palette: readonly string[]
 }
 
 const font = '12px system-ui, sans-serif'
@@ -46,8 +48,10 @@ export function CartesianChart({ data, kind, colors, palette }: Props) {
   const [viewport, setViewport] = useState(640)
   const [hover, setHover] = useState<number | null>(null)
   useLayoutEffect(() => {
-    const element = container.current!
+    const element = container.current
+    if (!element) return
     if (element.clientWidth > 0) setViewport(element.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.width > 0) setViewport(Math.floor(entry.contentRect.width))
     })
@@ -68,7 +72,7 @@ export function CartesianChart({ data, kind, colors, palette }: Props) {
   return (
     <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
       <div ref={container} style={{ overflowX: 'auto' }} onScroll={() => setHover(null)}>
-        <svg width={width} height={height} style={{ font, display: 'block', maxWidth: 'none' }}
+        <svg width={width} height={height} style={{ font, display: 'block', maxWidth: 'none', ...typography.tabular }}
           onMouseLeave={() => setHover(null)} onMouseMove={event => {
             const dx = event.clientX - event.currentTarget.getBoundingClientRect().left
             const index = Math.round((dx - x(0)) / pitch)
@@ -113,8 +117,315 @@ export function CartesianChart({ data, kind, colors, palette }: Props) {
           transform: 'translateX(-' + tooltipX / viewport * 100 + '%)',
           width: 'max-content', maxWidth: '90%', boxSizing: 'border-box', pointerEvents: 'none', overflowWrap: 'anywhere',
           font, padding: '6px 10px', borderRadius: 6, background: colors.bg, color: colors.text,
-          border: '1px solid ' + colors.border,
+          border: '1px solid ' + colors.border, ...typography.tabular,
         }}>{active.label} · <strong>{active.value}</strong></div>
+      )}
+    </div>
+  )
+}
+
+export interface ChartSeriesItem {
+  label?: string
+  values: Array<number | null>
+  kind?: 'bar' | 'line' | 'area'
+  axis?: 'left' | 'right'
+}
+
+function niceTicks(values: number[]) {
+  const min = Math.min(0, ...values)
+  const max = Math.max(0, ...values)
+  const span = max - min || 1
+  const scale = 10 ** Math.floor(Math.log10(span / 4))
+  const step = [1, 2, 2.5, 5, 10].map(n => n * scale).find(n => n >= span / 5) ?? scale
+  const start = Math.floor(min / step)
+  const end = Math.ceil((min === max ? 1 : max) / step)
+  const ticks = Array.from({ length: end - start + 1 }, (_, i) => Number(((start + i) * step).toPrecision(12)))
+  return { ticks, start, end, step }
+}
+
+export function serializeChartCsv(
+  categories: string[],
+  series: ChartSeriesItem[],
+): string {
+  const header = ['label', ...series.map((s, i) => s.label ?? `series_${i + 1}`)].map(csvEscapeCell).join(',')
+  const rows = categories.map((cat, i) =>
+    [cat, ...series.map(s => s.values[i] ?? '')].map(csvEscapeCell).join(','),
+  )
+  return [header, ...rows].join('\n')
+}
+
+export const MultiSeriesChart: React.FC<{
+  categories: string[]
+  series: ChartSeriesItem[]
+  kind: 'bar' | 'hbar' | 'line' | 'area'
+  stacked?: boolean
+  unit?: string
+  unitRight?: string
+  colors: { text: string; muted: string; border: string; bg: string }
+  palette: readonly string[]
+}> = ({ categories, series, kind, stacked = false, unit, unitRight, colors, palette }) => {
+  const [hidden, setHidden] = useState<Set<number>>(() => new Set())
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const visible = series.map((s, idx) => ({ s, idx })).filter(({ idx }) => !hidden.has(idx))
+
+  const toggleSeries = (idx: number) => {
+    setHidden(prev => {
+      const next = new Set(prev)
+      if (next.has(idx)) next.delete(idx)
+      else if (next.size < series.length - 1) next.add(idx)
+      return next
+    })
+  }
+
+  if (kind === 'hbar') {
+    const allVals = visible.flatMap(({ s }) => s.values.map(v => (typeof v === 'number' ? Math.max(0, v) : 0)))
+    const maxVal = Math.max(1, ...allVals)
+    const totals = categories.map((_, i) =>
+      visible.reduce((acc, { s }) => acc + (typeof s.values[i] === 'number' ? Math.max(0, s.values[i]!) : 0), 0),
+    )
+    const scaleMax = stacked ? Math.max(1, ...totals) : maxVal
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', ...typography.tabular }}>
+        {series.length > 1 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12 }}>
+            {series.map((s, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => toggleSeries(i)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 5,
+                  border: 'none', background: 'none', padding: 0, cursor: 'pointer',
+                  color: hidden.has(i) ? colors.muted : colors.text,
+                  opacity: hidden.has(i) ? 0.5 : 1, fontSize: 12,
+                }}
+              >
+                <span style={{ width: 9, height: 9, borderRadius: 2, background: palette[i % palette.length] }} />
+                {s.label ?? `#${i + 1}`}
+              </button>
+            ))}
+          </div>
+        )}
+        {categories.map((cat, i) => (
+          <div key={i} style={{ display: 'grid', gridTemplateColumns: 'minmax(64px, 120px) 1fr auto', gap: 10, alignItems: 'center' }}>
+            <span style={{ fontSize: 12.5, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cat}</span>
+            {stacked ? (
+              <div style={{ display: 'flex', height: 14, borderRadius: 4, overflow: 'hidden', background: 'rgba(128,128,128,0.12)' }}>
+                {visible.map(({ s, idx }) => {
+                  const v = typeof s.values[i] === 'number' ? Math.max(0, s.values[i]!) : 0
+                  return <div key={idx} style={{ width: `${(v / scaleMax) * 100}%`, background: palette[idx % palette.length] }} title={`${s.label ?? ''}: ${v}`} />
+                })}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {visible.map(({ s, idx }) => {
+                  const v = typeof s.values[i] === 'number' ? Math.max(0, s.values[i]!) : 0
+                  return (
+                    <div key={idx} style={{ height: visible.length > 1 ? 8 : 14, borderRadius: 4, background: 'rgba(128,128,128,0.10)', overflow: 'hidden' }}>
+                      <div style={{ width: `${(v / scaleMax) * 100}%`, height: '100%', borderRadius: 4, background: palette[idx % palette.length] }} />
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+            <span style={{ fontSize: 12, color: colors.muted }}>
+              {stacked ? totals[i] : visible.map(({ s }) => s.values[i] ?? '—').join(' / ')}{unit ? ` ${unit}` : ''}
+            </span>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  const leftSeries = visible.filter(({ s }) => s.axis !== 'right')
+  const rightSeries = visible.filter(({ s }) => s.axis === 'right')
+  const leftVals = stacked
+    ? categories.map((_, i) =>
+        leftSeries.reduce((acc, { s }) => acc + (typeof s.values[i] === 'number' ? s.values[i]! : 0), 0),
+      )
+    : leftSeries.flatMap(({ s }) => s.values.filter((v): v is number => typeof v === 'number'))
+  const leftScale = niceTicks(leftVals.length ? leftVals : [0, 1])
+  const rightVals = rightSeries.flatMap(({ s }) => s.values.filter((v): v is number => typeof v === 'number'))
+  const rightScale = rightVals.length ? niceTicks(rightVals) : null
+
+  const width = Math.max(420, categories.length * 64)
+  const height = 250
+  const leftPad = 48
+  const rightPad = rightScale ? 48 : 16
+  const topPad = 18
+  const bottom = height - 30
+  const innerW = width - leftPad - rightPad
+  const count = Math.max(1, categories.length)
+  const stepX = innerW / count
+  const xCenter = (i: number) => leftPad + stepX * i + stepX / 2
+  const yLeft = (v: number) =>
+    bottom - ((v / leftScale.step - leftScale.start) / (leftScale.end - leftScale.start)) * (bottom - topPad)
+  const yRight = (v: number) => {
+    const rs = rightScale ?? leftScale
+    return bottom - ((v / rs.step - rs.start) / (rs.end - rs.start)) * (bottom - topPad)
+  }
+
+  const barSeries = leftSeries.filter(({ s }) => (s.kind ?? kind) === 'bar')
+  const barGroupW = Math.min(48, stepX * 0.68)
+  const singleBarW = stacked ? barGroupW : barGroupW / Math.max(1, barSeries.length)
+
+  return (
+    <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
+      {(series.length > 1 || unit || unitRight) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6, fontSize: 12 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            {series.map((s, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => toggleSeries(i)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 5,
+                  border: 'none', background: 'none', padding: 0, cursor: 'pointer',
+                  color: hidden.has(i) ? colors.muted : colors.text,
+                  opacity: hidden.has(i) ? 0.45 : 1, fontSize: 12,
+                }}
+              >
+                <span style={{ width: 10, height: (s.kind ?? kind) === 'line' ? 3 : 9, borderRadius: 2, background: palette[i % palette.length] }} />
+                <span>{s.label ?? `Series ${i + 1}`}</span>
+              </button>
+            ))}
+          </div>
+          <span style={{ color: colors.muted, fontSize: 11.5 }}>
+            {unit ?? ''}{unit && unitRight ? ' · ' : ''}{unitRight ? `↗ ${unitRight}` : ''}
+          </span>
+        </div>
+      )}
+      <div style={{ overflowX: 'auto' }}>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          style={{ width: '100%', minWidth: Math.min(width, 320), height: 'auto', display: 'block', font, ...typography.tabular }}
+          onMouseLeave={() => setHoverIdx(null)}
+        >
+          {leftScale.ticks.map((tick, ti) => (
+            <g key={tick}>
+              <text x={leftPad - 8} y={yLeft(tick)} dy="0.35em" textAnchor="end" fill={colors.muted}>{tick}</text>
+              <line x1={leftPad} x2={width - rightPad} y1={yLeft(tick)} y2={yLeft(tick)} stroke={colors.border} strokeDasharray={tick === 0 ? undefined : '3 3'} />
+              {rightScale && rightScale.ticks[ti] !== undefined && (
+                <text x={width - rightPad + 8} y={yRight(rightScale.ticks[ti])} dy="0.35em" textAnchor="start" fill={colors.muted}>
+                  {rightScale.ticks[ti]}
+                </text>
+              )}
+            </g>
+          ))}
+
+          {/* Stacked or grouped bars */}
+          {categories.map((_, ci) => {
+            let stackPos = 0
+            return barSeries.map(({ s, idx }, bi) => {
+              const raw = s.values[ci]
+              if (typeof raw !== 'number') return null
+              const color = palette[idx % palette.length]
+              if (stacked) {
+                const y0 = yLeft(stackPos)
+                stackPos += Math.max(0, raw)
+                const y1 = yLeft(stackPos)
+                return (
+                  <rect
+                    key={`${idx}-${ci}`}
+                    x={xCenter(ci) - barGroupW / 2}
+                    y={Math.min(y0, y1)}
+                    width={barGroupW}
+                    height={Math.abs(y0 - y1)}
+                    rx={2}
+                    fill={color}
+                    opacity={hoverIdx === null || hoverIdx === ci ? 1 : 0.55}
+                    onMouseEnter={() => setHoverIdx(ci)}
+                  />
+                )
+              }
+              const bx = xCenter(ci) - barGroupW / 2 + bi * singleBarW
+              return (
+                <rect
+                  key={`${idx}-${ci}`}
+                  x={bx}
+                  y={Math.min(yLeft(0), yLeft(raw))}
+                  width={Math.max(2, singleBarW - 2)}
+                  height={Math.abs(yLeft(0) - yLeft(raw))}
+                  rx={2}
+                  fill={color}
+                  opacity={hoverIdx === null || hoverIdx === ci ? 1 : 0.55}
+                  onMouseEnter={() => setHoverIdx(ci)}
+                />
+              )
+            })
+          })}
+
+          {/* Lines & Areas */}
+          {visible
+            .filter(({ s }) => (s.kind ?? kind) === 'line' || (s.kind ?? kind) === 'area')
+            .map(({ s, idx }) => {
+              const yFn = s.axis === 'right' ? yRight : yLeft
+              const color = palette[idx % palette.length]
+              const pts = s.values
+                .map((v, i) => (typeof v === 'number' ? { i, x: xCenter(i), y: yFn(v) } : null))
+                .filter((p): p is { i: number; x: number; y: number } => p !== null)
+              if (!pts.length) return null
+              const linePath = pts.map(p => `${p.x},${p.y}`).join(' ')
+              const isArea = (s.kind ?? kind) === 'area'
+              return (
+                <g key={`line-${idx}`}>
+                  {isArea && (
+                    <polygon
+                      fill={color}
+                      fillOpacity={0.14}
+                      points={`${pts[0].x},${yFn(0)} ${linePath} ${pts[pts.length - 1].x},${yFn(0)}`}
+                    />
+                  )}
+                  <polyline fill="none" stroke={color} strokeWidth={2.25} strokeLinejoin="round" points={linePath} />
+                  {pts.map(p => (
+                    <circle
+                      key={p.i}
+                      cx={p.x}
+                      cy={p.y}
+                      r={hoverIdx === p.i ? 5 : 3.2}
+                      fill={color}
+                      onMouseEnter={() => setHoverIdx(p.i)}
+                    />
+                  ))}
+                </g>
+              )
+            })}
+
+          {categories.map((cat, i) => (
+            <text
+              key={`x-${i}`}
+              x={xCenter(i)}
+              y={height - 10}
+              textAnchor="middle"
+              fill={colors.muted}
+              onMouseEnter={() => setHoverIdx(i)}
+            >
+              {cat.length > 10 ? cat.slice(0, 9) + '…' : cat}
+            </text>
+          ))}
+        </svg>
+      </div>
+      {hoverIdx !== null && categories[hoverIdx] !== undefined && (
+        <div
+          role="tooltip"
+          style={{
+            position: 'absolute', top: 28, right: 8,
+            pointerEvents: 'none', fontSize: 12, padding: '6px 10px',
+            borderRadius: 8, background: colors.bg, color: colors.text,
+            border: `1px solid ${colors.border}`, boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
+            ...typography.tabular,
+          }}
+        >
+          <div style={{ fontWeight: 600, marginBottom: 3 }}>{categories[hoverIdx]}</div>
+          {visible.map(({ s, idx }) => (
+            <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 2, background: palette[idx % palette.length] }} />
+              <span>{s.label ?? `Series ${idx + 1}`}:</span>
+              <strong>{s.values[hoverIdx] ?? '—'}{s.axis === 'right' ? unitRight ?? '' : unit ?? ''}</strong>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   )

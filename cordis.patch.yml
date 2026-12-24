@@ -4,6 +4,7 @@
       config:
         enabled: true
         renderer: official-shadow
+        theme: oxide
         fallbackTimeoutMs: 120000
         probeMaxChars: 24
         passthroughMaxChars: 120

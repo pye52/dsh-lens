@@ -161,4 +161,166 @@ describe('LensSidecar', () => {
       },
     ])
   })
+
+  it('performs one diagnostic self-repair retry on missing_surface_root', async () => {
+    const seen: Record<string, unknown>[] = []
+    const sidecar = new LensSidecar(
+      {
+        async *streamText(params) {
+          seen.push(JSON.parse(params.user) as Record<string, unknown>)
+          if (seen.length === 1) {
+            yield '{"type":"meta","shouldRender":true}\n'
+            yield JSON.stringify({
+              createSurface: {
+                surfaceId: 'r1',
+                catalogId: MVP_CATALOG_ID,
+                components: [{ id: 'orphan', component: 'Text', text: 'oops' }],
+              },
+            })
+            return
+          }
+          yield '{"type":"meta","shouldRender":true}\n'
+          yield JSON.stringify({
+            createSurface: {
+              surfaceId: 'r1',
+              catalogId: MVP_CATALOG_ID,
+              components: [{ id: 'root', component: 'Text', text: 'fixed' }],
+            },
+          })
+        },
+      },
+      { ...DEFAULT_LENS_CONFIG, sidecarRepair: true },
+    )
+
+    const out = await Array.fromAsync(
+      sidecar.transform({
+        userQuery: 'Show status',
+        assistantText: 'All good',
+        hint: 'auto',
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toHaveProperty('repairError')
+    expect((seen[1].repairError as { code: string }).code).toBe('missing_surface_root')
+    expect(sidecar.activeSurfaceCount).toBe(1)
+    expect(out.at(-1)).toMatchObject({ kind: 'a2ui', surfaceId: 'r1' })
+  })
+
+  it('does not retry when the sidecar declines to render', async () => {
+    let calls = 0
+    const sidecar = new LensSidecar(
+      {
+        async *streamText() {
+          calls++
+          yield '{"type":"meta","shouldRender":false}'
+        },
+      },
+      { ...DEFAULT_LENS_CONFIG, sidecarRepair: true },
+    )
+    const out = await Array.fromAsync(
+      sidecar.transform({
+        userQuery: 'hi',
+        assistantText: 'hello',
+        hint: 'auto',
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(calls).toBe(1)
+    expect(out[0]).toMatchObject({ kind: 'meta', meta: { shouldRender: false } })
+  })
+
+  it('rewrites repaired surfaceId to match the first emitted surfaceId', async () => {
+    const seen: Record<string, unknown>[] = []
+    const sidecar = new LensSidecar(
+      {
+        async *streamText(params) {
+          seen.push(JSON.parse(params.user) as Record<string, unknown>)
+          if (seen.length === 1) {
+            yield '{"type":"meta","shouldRender":true}\n'
+            yield JSON.stringify({
+              createSurface: {
+                surfaceId: 's1',
+                catalogId: MVP_CATALOG_ID,
+                components: [{ id: 'orphan', component: 'Text', text: 'oops' }],
+              },
+            })
+            return
+          }
+          yield '{"type":"meta","shouldRender":true}\n'
+          yield JSON.stringify({
+            createSurface: {
+              surfaceId: 's2',
+              catalogId: MVP_CATALOG_ID,
+              components: [{ id: 'root', component: 'Text', text: 'repaired' }],
+            },
+          })
+        },
+      },
+      { ...DEFAULT_LENS_CONFIG, sidecarRepair: true },
+    )
+
+    const out = await Array.fromAsync(
+      sidecar.transform({
+        userQuery: 'Show status',
+        assistantText: 'All good',
+        hint: 'auto',
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(seen).toHaveLength(2)
+    expect((seen[1].repairError as { requiredSurfaceId?: string }).requiredSurfaceId).toBe('s1')
+    const repairedChunk = out.at(-1)
+    expect(repairedChunk).toMatchObject({ kind: 'a2ui', surfaceId: 's1' })
+    expect(sidecar.activeSurfaceCount).toBe(1)
+  })
+
+  it('triggers one repair retry when component IDs violate UAX 31 rules', async () => {
+    const seen: Record<string, unknown>[] = []
+    const sidecar = new LensSidecar(
+      {
+        async *streamText(params) {
+          seen.push(JSON.parse(params.user) as Record<string, unknown>)
+          if (seen.length === 1) {
+            yield '{"type":"meta","shouldRender":true}\n'
+            yield JSON.stringify({
+              createSurface: {
+                surfaceId: 'id_check',
+                catalogId: MVP_CATALOG_ID,
+                components: [
+                  { id: 'root', component: 'Column', children: ['stat-req'] },
+                  { id: 'stat-req', component: 'Text', text: 'bad id' },
+                ],
+              },
+            })
+            return
+          }
+          yield '{"type":"meta","shouldRender":true}\n'
+          yield JSON.stringify({
+            createSurface: {
+              surfaceId: 'id_check',
+              catalogId: MVP_CATALOG_ID,
+              components: [
+                { id: 'root', component: 'Column', children: ['stat_req'] },
+                { id: 'stat_req', component: 'Text', text: 'good id' },
+              ],
+            },
+          })
+        },
+      },
+      { ...DEFAULT_LENS_CONFIG, sidecarRepair: true },
+    )
+
+    const out = await Array.fromAsync(
+      sidecar.transform({
+        userQuery: 'Show metrics',
+        assistantText: 'Metrics ready',
+        hint: 'table',
+        signal: new AbortController().signal,
+      }),
+    )
+    expect(seen).toHaveLength(2)
+    expect((seen[1].repairError as { detail: string }).detail).toContain('stat-req')
+    expect(out.at(-1)).toMatchObject({ kind: 'a2ui', surfaceId: 'id_check' })
+  })
 })

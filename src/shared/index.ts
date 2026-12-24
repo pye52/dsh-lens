@@ -1,4 +1,5 @@
 export * from './types.js'
 export * from './schema.js'
 export * from './reducer.js'
+export * from './functions.js'
 export { buildOfficialMessage } from './official.js'
