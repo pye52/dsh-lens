@@ -4,6 +4,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@a2ui/web_core@0.19.0>zod': 3.25.76
+  '@a2ui/react@0.17.2>zod': 3.25.76
+
 packageExtensionsChecksum: sha256-AVYTXN0QkkrR54gFN9/Nj1af0uq9z5uRhfWXN24xT/w=
 
 importers:
@@ -11,11 +15,11 @@ importers:
   .:
     devDependencies:
       '@a2ui/react':
-        specifier: 0.17.1
-        version: 0.17.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@3.25.76)
+        specifier: 0.17.2
+        version: 0.17.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@3.25.76)
       '@a2ui/web_core':
-        specifier: 0.18.0
-        version: 0.18.0
+        specifier: 0.19.0
+        version: 0.19.0
       '@deepseek-ai/cordis':
         specifier: ~4.2.1
         version: 4.2.1(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1)
@@ -88,21 +92,21 @@ importers:
 
 packages:
 
-  '@a2ui/markdown-it@0.2.6':
-    resolution: {integrity: sha512-kcvzmIcYJPpJ2srNEpvzR7IpNQomY0MbJfgFBCr4q+la+am9dtZ+HaSjqypsASihpzQ9P7TuoNCeOMI2TZY9AA==}
+  '@a2ui/markdown-it@0.2.7':
+    resolution: {integrity: sha512-dbPfrhSc0zduPyj+8+u+s4UM+oGlTlHhYJDOorKdi1bjXQVrOXocSESgG85DsdE4kY9cHxzdxQJYNm0kVFwQOA==}
     peerDependencies:
-      '@a2ui/web_core': ^0.18.0
+      '@a2ui/web_core': ^0.19.0
 
-  '@a2ui/react@0.17.1':
-    resolution: {integrity: sha512-5jCfSbI9sYo9vzNDnV7pP7giC+/jyZTLd4uXo1qttl7i7Vo950s4qrl1nkTybD/dL9JBPfoRlmM3Y08Ng4QWmA==}
+  '@a2ui/react@0.17.2':
+    resolution: {integrity: sha512-fGjOQlKTJTAyKdclBCGmggtJdYQdXdeHepWvGhrb+lwCZpwZ+BxWWbt2Vjdkb2pPAPKQeeoOLj65wBr/qfcOjw==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
       react: ^17.0.0 || ^18.0.0 || ^19.0.0
       react-dom: ^17.0.0 || ^18.0.0 || ^19.0.0
-      zod: ^3.25.76
+      zod: 3.25.76
 
-  '@a2ui/web_core@0.18.0':
-    resolution: {integrity: sha512-XI8RDE73v3y2PrIlJBbpwWEoi2tlqgrlsJpK0vt/OkK3YTnymerp42N/N47sXLU9S1nDWO/m02UK8npnr91ibQ==}
+  '@a2ui/web_core@0.19.0':
+    resolution: {integrity: sha512-2fjC9324PtR5dmPafRy4zww8OoElXQXLx9Z6b1lLMmCHftKaWiEiySFWP7aQ4zRq57ovc2a2eP576OJj4LP3lg==}
 
   '@deepseek-ai/cordis-plugin-group@1.2.1':
     resolution: {integrity: sha512-Xnpi4V2aflkbuhaNbrCWT+QqWm1b3Lw2JTt9N46ocxkhEbyUnLZxc7W4DjJDE0zt8//djSsdWDcbqQIu8K427Q==}
@@ -1944,23 +1948,23 @@ packages:
 
 snapshots:
 
-  '@a2ui/markdown-it@0.2.6(@a2ui/web_core@0.18.0)':
+  '@a2ui/markdown-it@0.2.7(@a2ui/web_core@0.19.0)':
     dependencies:
-      '@a2ui/web_core': 0.18.0
+      '@a2ui/web_core': 0.19.0
       dompurify: 3.5.1
       markdown-it: 14.3.3
 
-  '@a2ui/react@0.17.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@3.25.76)':
+  '@a2ui/react@0.17.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@3.25.76)':
     dependencies:
-      '@a2ui/markdown-it': 0.2.6(@a2ui/web_core@0.18.0)
-      '@a2ui/web_core': 0.18.0
+      '@a2ui/markdown-it': 0.2.7(@a2ui/web_core@0.19.0)
+      '@a2ui/web_core': 0.19.0
       clsx: 2.1.1
       markdown-it: 14.3.3
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
       zod: 3.25.76
 
-  '@a2ui/web_core@0.18.0':
+  '@a2ui/web_core@0.19.0':
     dependencies:
       '@lit/context': 1.1.6
       '@preact/signals-core': 1.15.0
