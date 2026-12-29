@@ -69,6 +69,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsdown && node --check dist/client.official.js && tsc --emitDeclarationOnly -p tsconfig.runtime.json && tsc --emitDeclarationOnly -p tsconfig.client.json",
     "typecheck": "tsc --noEmit -p tsconfig.runtime.json && tsc --noEmit -p tsconfig.client.json",
     "test": "vitest run"
