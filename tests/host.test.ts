@@ -287,7 +287,10 @@ describe('新版宿主集成', () => {
       },
       async execute() { return 2 },
     })
-    ctx.once('agent/request-error', async () => ({ kind: 'retry' }))
+    ctx.on('agent/request-finish', async ({ reason }, next) => {
+      if (reason.kind === 'error') return { kind: 'retry' }
+      return next()
+    })
     await send('统计订单<lens>使用卡片</lens>')
     await vi.waitFor(() => expect(records().at(-1)?.data.phase).toBe('settled'))
     expect(adapter.requests).toHaveLength(4)
