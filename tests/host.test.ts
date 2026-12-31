@@ -318,7 +318,7 @@ describe('新版宿主集成', () => {
       seed: await agent.session.readEvents(),
     })
     const { agent: restored } = await ctx.agents.createFromData(data, {
-      mode: 'restore', agentOptions: agent.options,
+      agentOptions: agent.options,
     })
     for (const text of ['<lens>数量改为二</lens>', '继续']) {
       restored.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
